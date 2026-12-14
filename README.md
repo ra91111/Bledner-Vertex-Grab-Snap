@@ -1,2 +1,64 @@
-# Bledner-Vertex-Grab-Snap
-Vertex Grab Snap
+# Vertex Grab Snap
+
+**Grab anywhere. Snap precisely.**
+
+Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving selected objects, mesh elements and UV islands from an exact geometry point, rather than only from the object origin or selection pivot. Inspired by point-based snapping workflows in 3D modeling tools.
+
+## Features
+
+- Grab vertices, arbitrary edge positions and exact edge midpoints in Object Mode, mesh Edit Mode and the UV Editor.
+- Grab a visible selected mesh face at the actual surface hit point in Object Mode.
+- Use supported Blender magnet and snap-target settings, including vertex, edge, midpoint, grid and increment snapping; 3D face targets are supported where enabled.
+- Keep the regular Move gizmo for pivot-based movement. Object origins are not rewritten.
+- Move multiple selected objects or selected UV coordinates; use axis constraints, undo and cancel.
+- Dense geometry indexing uses chunked NumPy arrays, bulk mesh projection, spatial filtering and adaptive drag updates. No fixed vertex-count cutoff.
+- Standalone, offline operation with Blender-bundled NumPy. No other add-on or additional Python package is required.
+
+## Compatibility
+
+Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. The release has passed static package checks; interactive compatibility across that full range is not independently verified. Later versions are not certified.
+
+## Installation
+
+1. Download the installable `vertex_grab_snap-1.0.13.zip` from the release assets (not GitHub's automatic source archive).
+2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
+3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
+
+## How to use
+
+1. Select the objects, mesh elements or UVs that should move. Select an entire UV island if you want to move it rigidly.
+2. Activate Grab & Snap. Click and drag a selected vertex, edge or midpoint. In Object Mode, you can also grab a visible selected face.
+3. Enable the editor's magnet and choose supported snap targets. Release the left mouse button to confirm. The grabbed point acts as the movement reference.
+4. Use the normal Move gizmo for ordinary pivot-based translation, which uses Blender's native snap-base rules rather than the grabbed point.
+
+| Control | Function |
+| --- | --- |
+| Left mouse drag | Grab and move from geometry |
+| Ctrl | Temporarily invert snapping |
+| X / Y / Z | Toggle world-axis constraint (X / Y in UV Editor) |
+| Esc / right mouse | Cancel and restore the original positions |
+| Release / Enter | Confirm |
+| Ctrl+Z | Blender undo |
+
+### Tool settings
+
+- **Pick Radius:** Adjust screen-space grab/snap tolerance. Nearby vertices take priority, then midpoints, edges and object faces.
+- **Face Grab:** Enable or disable Object Mode surface grabbing.
+- **Floor Grid:** In perspective, absolute Grid snapping projects the reference onto world Z=0 when no axis constraint is active. Disable this if you want to preserve the view-depth-based target.
+- **Edge Centers (UV):** Add midpoint targets when UV Edge snapping is enabled if the Blender version lacks native midpoint selection.
+- **Move Gizmo:** Show the standard translation gizmo. The extension enables the translation display flag in open 3D viewports on registration. If necessary, enable Show Gizmos and Move Gizmo in newly opened viewports.
+
+For absolute placement, use **Grid** instead of **Increment**. In UV editing, fixed grid and image-pixel spacing are read from the UV editor where supported; dynamic spacing is estimated from view scale.
+
+## Supported scope and limitations
+
+- Mesh geometry only for geometry sources and targets. Face grabbing is Object Mode only.
+- The custom drag honors the supported snap-target modes, not every native option (for example volume, perpendicular, individual face projection, rotation alignment or proportional editing). The native Move gizmo is separate.
+- Axis constraints in the custom drag use world axes (UV axes in the UV Editor), not every transform orientation.
+- Screen-space proximity may select occluded vertices or edges. Object Mode rejects selected objects with location locks or constraints.
+- There is no live viewport navigation during a drag. Large BMesh and UV selections, dense edge/face indexes and limited RAM can still cause delays. Grid spacing can differ from the displayed grid at some zoom levels.
+- Test on a copy of important production scenes. Report reproducible problems with Blender version, OS, selection/snap settings and a small sample file if possible.
+
+## Privacy and license
+
+Runs locally; no network access, telemetry, external services or file writes by the add-on. Reads its bundled toolbar icon. Licensed under GPL-3.0-or-later; see LICENSE.txt. Development was AI-assisted. The tool is an independent project and is not affiliated with Blender Foundation or Autodesk.

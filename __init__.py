@@ -1,0 +1,970 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 Peter Gatchev
+import math
+from time import perf_counter
+from pathlib import Path
+from array import array
+import numpy as np
+import bpy
+import bmesh
+import gpu
+import blf
+from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from bpy_extras import view3d_utils
+from bpy.props import BoolProperty, FloatProperty, IntProperty, EnumProperty, PointerProperty
+from bpy.types import Operator, PropertyGroup, WorkSpaceTool
+
+POINT_CHUNK = 65_536
+EDGE_CHUNK = 32_768
+EDGE_BLOCK = 2_048
+PROJECTION_CHUNK = 200_000
+HEAVY_SELECTION = 10_000
+DRAG_INTERVAL = 1.0 / 60.0
+REGISTERED_TOOLS = []
+ACTIVE = []
+
+
+def quantize(v, step):
+    return math.floor(v / step + 0.5) * step
+
+
+class PointBlocks:
+    """Compact screen-X sorted blocks; exact radius/depth queries, no sampling."""
+    def __init__(self):
+        self.blocks = []
+        self.pending = array('d')
+
+    def add(self, screen, world, depth):
+        # The sixth column is depth. 2D world coordinates get a zero Z.
+        self.pending.extend((screen[0], screen[1], world[0], world[1],
+                             world[2] if len(world)==3 else 0.0, depth))
+        if len(self.pending) >= POINT_CHUNK*6:
+            self.flush()
+
+    def flush(self):
+        if self.pending:
+            rows = np.frombuffer(self.pending, dtype=np.float64).reshape(-1,6).copy()
+            self.pending = array('d')
+            self.add_rows(rows)
+
+    def add_rows(self, rows):
+        for start in range(0,len(rows),POINT_CHUNK):
+            part = rows[start:start+POINT_CHUNK]
+            if not len(part):
+                continue
+            order = np.argsort(part[:,0], kind='stable')
+            sorted_rows = np.ascontiguousarray(part[order])
+            self.blocks.append((np.ascontiguousarray(sorted_rows[:,0]),sorted_rows))
+
+    def nearest(self, p, radius, dimensions):
+        self.flush()
+        px,py = p
+        best = None
+        best_d = radius*radius
+        best_depth = math.inf
+        for xs,rows in self.blocks:
+            lo = np.searchsorted(xs,px-radius,side='left')
+            hi = np.searchsorted(xs,px+radius,side='right')
+            if hi<=lo:
+                continue
+            part = rows[lo:hi]
+            dy = part[:,1]-py
+            dx = part[:,0]-px
+            ds = dx*dx+dy*dy
+            d = float(ds.min())
+            if d>best_d:
+                continue
+            ties = np.flatnonzero(ds==d)
+            i = int(ties[np.argmin(part[ties,5])])
+            depth = float(part[i,5])
+            if d<best_d or (d==best_d and depth<best_depth):
+                best_d,best_depth,best = d,depth,part[i,2:2+dimensions]
+        return None if best is None else (math.sqrt(best_d),Vector(tuple(best)),best_depth)
+
+
+class EdgeBlocks:
+    """Compact exact screen-space segment queries; no edge sampling or hash duplication."""
+    def __init__(self):
+        self.blocks = []
+        self.pending = array('d')
+
+    def add(self, sa, sb, a, b, wa, wb):
+        self.pending.extend((sa[0],sa[1],sb[0],sb[1],a[0],a[1],a[2] if len(a)==3 else 0.,
+                             b[0],b[1],b[2] if len(b)==3 else 0.,wa,wb))
+        if len(self.pending)>=EDGE_CHUNK*12:
+            self.flush()
+
+    def flush(self):
+        if self.pending:
+            rows=np.frombuffer(self.pending,dtype=np.float64).reshape(-1,12).copy()
+            self.pending=array('d')
+            self.add_rows(rows)
+
+    def add_rows(self, rows):
+        for start in range(0,len(rows),EDGE_CHUNK):
+            part=rows[start:start+EDGE_CHUNK]
+            # Spatial grouping makes most blocks cheap to reject. No segments are discarded.
+            order=np.argsort(part[:,0]+part[:,2],kind='stable')
+            for i in range(0,len(order),EDGE_BLOCK):
+                r=np.ascontiguousarray(part[order[i:i+EDGE_BLOCK]])
+                bounds=(min(r[:,0].min(),r[:,2].min()),max(r[:,0].max(),r[:,2].max()),
+                        min(r[:,1].min(),r[:,3].min()),max(r[:,1].max(),r[:,3].max()))
+                self.blocks.append((bounds,r))
+
+    def nearest(self,p,radius,dimensions,midpoint=False):
+        self.flush()
+        px,py=p
+        best=None
+        best_d=radius*radius
+        for (xmin,xmax,ymin,ymax),r in self.blocks:
+            rr=math.sqrt(best_d)
+            if xmax<px-rr or xmin>px+rr or ymax<py-rr or ymin>py+rr:
+                continue
+            # Bounding-box pruning before exact distance calculations.
+            mask=((np.maximum(r[:,0],r[:,2])>=px-rr)&(np.minimum(r[:,0],r[:,2])<=px+rr)&
+                  (np.maximum(r[:,1],r[:,3])>=py-rr)&(np.minimum(r[:,1],r[:,3])<=py+rr))
+            if not mask.any():
+                continue
+            q=r[mask]
+            ax,ay,bx,by=q[:,:4].T
+            dx,dy=bx-ax,by-ay
+            wa,wb=q[:,10],q[:,11]
+            if midpoint:
+                den=wa+wb
+                t=np.divide(wb,den,out=np.full_like(wb,.5),where=den>1e-12)
+                u=None
+            else:
+                t=np.clip(((px-ax)*dx+(py-ay)*dy)/np.maximum(dx*dx+dy*dy,1e-12),0.,1.)
+                den=(1-t)*wb+t*wa
+                u=np.divide(t*wa,den,out=t.copy(),where=np.abs(den)>1e-12)
+            ds=(ax+dx*t-px)**2+(ay+dy*t-py)**2
+            i=int(np.argmin(ds)); d=float(ds[i])
+            if d<best_d or (d==best_d and best is None):
+                f=.5 if midpoint else float(u[i])
+                a=q[i,4:4+dimensions]; b=q[i,7:7+dimensions]
+                best_d,best=d,a+(b-a)*f
+        return None if best is None else (math.sqrt(best_d),Vector(tuple(best)))
+
+
+class ScreenIndex:
+    def __init__(self, dimensions=3):
+        self.points = PointBlocks()
+        self.dimensions = dimensions
+        self.edges = EdgeBlocks()
+
+    def point(self, screen, world, depth=0.0):
+        if screen is not None:
+            self.points.add(screen,world,depth)
+
+    def edge(self, sa, sb, a, b, wa=1.0, wb=1.0):
+        if sa is not None and sb is not None:
+            self.edges.add(sa,sb,a,b,wa,wb)
+
+    def nearest_point(self,p,radius):
+        return self.points.nearest(p,radius,self.dimensions)
+
+    def nearest_edge(self,p,radius,midpoint=False):
+        return self.edges.nearest(p,radius,self.dimensions,midpoint)
+
+
+def source_pick_radii(radius):
+    # Vertex and midpoint are deliberate point targets, not arbitrary segments.
+    # Keep a generous corner zone, with a smaller midpoint zone so the rest
+    # of the edge remains easy to grab. Scale both with the user's pick radius.
+    return min(radius, max(4.0, radius * 7.0 / 10.0)), min(radius, max(3.0, radius * 48.0 / 100.0))
+
+
+def pick_source(index, mouse, radius):
+    vertex_radius, midpoint_radius = source_pick_radii(radius)
+    hit = index.nearest_point(mouse, vertex_radius)
+    if hit is not None:
+        return hit, 'Vertex'
+    hit = index.nearest_edge(mouse, midpoint_radius, True)
+    if hit is not None:
+        return hit, 'Midpoint'
+    hit = index.nearest_edge(mouse, radius)
+    if hit is not None:
+        return hit, 'Edge'
+    hit = index.nearest_point(mouse, radius)
+    return (hit, 'Vertex') if hit is not None else (None, 'Free')
+
+
+class VGS_Settings(PropertyGroup):
+    radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=22, min=4, max=64, subtype='PIXEL')
+    face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
+    uv_midpoint: BoolProperty(name='UV Edge Centers', description='Also snap to edge centers when UV Edge snapping is enabled; useful in Blender versions without a native UV Edge Center option', default=True)
+    floor_grid: BoolProperty(name='Floor Grid', description='In perspective, absolute Grid snaps the grabbed point to the XY floor; turn off to preserve the view plane', default=True)
+
+
+def as_set(value):
+    return {value} if isinstance(value, str) else set(value)
+
+
+def snap_modes(ts, uv):
+    if uv:
+        return as_set(ts.snap_uv_element)
+    return as_set(ts.snap_elements_base if hasattr(ts, "snap_elements_base") else ts.snap_elements)
+
+
+def snapping_enabled(ts, uv, ctrl):
+    enabled = bool(ts.use_snap_uv if uv else ts.use_snap)
+    return (enabled != bool(ctrl)) and (uv or getattr(ts, 'use_snap_translate', True))
+
+
+def edit_objects(context):
+    return [ob for ob in context.objects_in_mode_unique_data if ob.type == 'MESH']
+
+
+def uv_selection(bm, face, loop, layer, sync, mode):
+    if hasattr(loop, 'uv_select_vert'):
+        if sync and not getattr(bm, 'uv_select_sync_valid', True):
+            return bool(loop.vert.select)
+        if mode == 'FACE':
+            return bool(getattr(face, 'uv_select', False) or loop.uv_select_vert)
+        if mode == 'EDGE':
+            return bool(loop.uv_select_vert or loop.uv_select_edge or loop.link_loop_prev.uv_select_edge)
+        return bool(loop.uv_select_vert)
+    if sync:
+        return bool(loop.vert.select)
+    uv = loop[layer]
+    if mode == 'EDGE':
+        return bool(uv.select or uv.select_edge or loop.link_loop_prev[layer].select_edge)
+    return bool(uv.select)
+
+
+class VGS_OT_grab(Operator):
+    bl_idname = 'vgs.grab'
+    bl_label = 'Vertex Grab Snap'
+    bl_description = 'Grab a selected vertex, edge or object face and snap the selection from that point'
+    bl_options = {'UNDO', 'BLOCKING'}
+    release_confirm: BoolProperty(default=False, options={'SKIP_SAVE', 'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        if not context.area or not context.region or context.region.type != 'WINDOW':
+            return False
+        if context.area.type == 'VIEW_3D':
+            return context.mode in {'OBJECT', 'EDIT_MESH'}
+        return (context.area.type == 'IMAGE_EDITOR' and context.mode == 'EDIT_MESH'
+                and context.area.ui_type == 'UV')
+
+    def project(self, w):
+        if self.uv:
+            p = Vector(((w.x-self.uv_view_min.x)*self.uv_view_scale.x, (w.y-self.uv_view_min.y)*self.uv_view_scale.y))
+            return p, 1.0, 0.0
+        clip = self.projection @ w.to_4d()
+        if clip.w <= 1e-8:
+            return None, 1.0, 0.0
+        p = Vector(((clip.x/clip.w+1)*self.region.width*0.5,
+                    (clip.y/clip.w+1)*self.region.height*0.5))
+        return p, clip.w, clip.z/clip.w
+
+    def add_point(self, index, w, projected=None):
+        p, _, depth = projected if projected is not None else self.project(w)
+        if p is None:
+            return
+        if index is self.sources:
+            if abs(p.x-self.start_mouse.x)>self.pick_radius or abs(p.y-self.start_mouse.y)>self.pick_radius:
+                return
+        elif not (-128 <= p.x <= self.region.width+128 and -128 <= p.y <= self.region.height+128):
+            return
+        index.point(p, w, depth)
+
+    def add_edge(self, a, b, pa=None, pb=None, index=None):
+        pa = pa if pa is not None else self.project(a)
+        pb = pb if pb is not None else self.project(b)
+        sa, wa, _ = pa
+        sb, wb, _ = pb
+        if sa is None or sb is None:
+            return
+        if (max(sa.x,sb.x)<-128 or min(sa.x,sb.x)>self.region.width+128 or
+                max(sa.y,sb.y)<-128 or min(sa.y,sb.y)>self.region.height+128):
+            return
+        index = self.targets if index is None else index
+        if index is self.sources:
+            x,y = self.start_mouse
+            r = self.pick_radius
+            if max(sa.x,sb.x)<x-r or min(sa.x,sb.x)>x+r or max(sa.y,sb.y)<y-r or min(sa.y,sb.y)>y+r:
+                return
+        index.edge(sa, sb, a, b, wa, wb)
+
+    def add_face(self, points):
+        if len(points) < 3:
+            return
+        if self.need_face_centers:
+            self.add_point(self.face_centers, sum(points, Vector((0,0,0))) / len(points))
+        if self.need_faces:
+            start = len(self.face_vertices)
+            self.face_vertices.extend(points)
+            self.face_polygons.append(tuple(range(start, start+len(points))))
+
+    def object_geometry(self, ob, depsgraph, index, edges, points=True):
+        ev = ob.evaluated_get(depsgraph)
+        mesh = ev.data
+        if not isinstance(mesh, bpy.types.Mesh):
+            return
+        n = len(mesh.vertices)
+        self.count_geometry(n)
+        if not n:
+            return
+        source = index is self.sources
+        need_p = points and (source or self.need_points)
+        need_e = edges and (source or self.need_edges)
+        need_f = not source and (self.need_faces or self.need_face_centers)
+        mat = np.asarray(ev.matrix_world,dtype=np.float64)
+        proj = np.asarray(self.projection,dtype=np.float64)
+        combined = proj @ mat
+        # Blender's foreach_get transfers mesh data in C rather than calling
+        # the Python RNA accessor for every vertex.
+        local = np.empty((n,3),dtype=np.float32)
+        mesh.vertices.foreach_get('co',local.ravel())
+        world_all = np.empty((n,3),dtype=np.float64) if need_e or need_f else None
+        screen_all = np.empty((n,2),dtype=np.float64) if need_e else None
+        weight_all = np.empty(n,dtype=np.float64) if need_e else None
+        if source:
+            x,y = self.start_mouse
+            r = self.pick_radius
+            xmin,xmax,ymin,ymax = x-r,x+r,y-r,y+r
+        else:
+            xmin,xmax,ymin,ymax = -128,self.region.width+128,-128,self.region.height+128
+        for start in range(0,n,PROJECTION_CHUNK):
+            stop = min(n,start+PROJECTION_CHUNK)
+            chunk = local[start:stop]
+            world = chunk @ mat[:3,:3].T + mat[:3,3] if world_all is not None else None
+            if world_all is not None:
+                world_all[start:stop] = world
+            if not (need_p or need_e):
+                continue
+            clip = chunk @ combined[:,:3].T + combined[:,3]
+            weights = clip[:,3]
+            valid = weights>1e-8
+            divisor = np.where(valid,weights,1.0)
+            screen = (clip[:,:2]/divisor[:,None]+1.0)*np.array((self.region.width*.5,self.region.height*.5))
+            if need_e:
+                screen_all[start:stop] = screen
+                weight_all[start:stop] = weights
+            if need_p:
+                mask = valid & (screen[:,0]>=xmin) & (screen[:,0]<=xmax) & (screen[:,1]>=ymin) & (screen[:,1]<=ymax)
+                if mask.any():
+                    selected_world = world[mask] if world is not None else chunk[mask] @ mat[:3,:3].T + mat[:3,3]
+                    rows = np.column_stack((screen[mask],selected_world,clip[mask,2]/weights[mask]))
+                    index.points.add_rows(rows)
+        del local
+        if need_e and len(mesh.edges):
+            endpoints = np.empty((len(mesh.edges),2),dtype=np.int32)
+            mesh.edges.foreach_get('vertices',endpoints.ravel())
+            for start in range(0,len(endpoints),PROJECTION_CHUNK):
+                pairs = endpoints[start:start+PROJECTION_CHUNK]
+                a,b = pairs[:,0],pairs[:,1]
+                sa,sb = screen_all[a],screen_all[b]
+                mask = ((weight_all[a]>1e-8)&(weight_all[b]>1e-8)&
+                        (np.maximum(sa[:,0],sb[:,0])>=xmin)&(np.minimum(sa[:,0],sb[:,0])<=xmax)&
+                        (np.maximum(sa[:,1],sb[:,1])>=ymin)&(np.minimum(sa[:,1],sb[:,1])<=ymax))
+                if mask.any():
+                    ai,bi=a[mask],b[mask]
+                    rows=np.column_stack((screen_all[ai],screen_all[bi],world_all[ai],world_all[bi],weight_all[ai],weight_all[bi]))
+                    index.edges.add_rows(rows)
+        if need_f:
+            for f in mesh.polygons:
+                self.add_face([Vector(tuple(world_all[i])) for i in f.vertices])
+
+    def count_geometry(self, amount):
+        # Count only for performance heuristics, never reject a mesh by count.
+        self.geometry_count += amount
+
+    def prepare_objects(self, context):
+        selected = set(context.selected_objects)
+        if not selected:
+            return
+        if any(not ob.is_editable or any(ob.lock_location) or ob.constraints for ob in selected):
+            raise RuntimeError('Select editable objects without location locks or constraints for exact snapping')
+        # Selected descendants already move with a selected ancestor.
+        for ob in selected:
+            parent = ob.parent
+            while parent and parent not in selected:
+                parent = parent.parent
+            if parent is None and not ob.hide_get() and ob.is_editable:
+                self.objects.append((ob, ob.matrix_world.copy()))
+        dg = context.evaluated_depsgraph_get()
+        visible = [ob for ob in context.visible_objects if ob.type=='MESH']
+        sources = [ob for ob in visible if ob in selected]
+        # Vertex is the first-priority source. Only inspect edges if no close vertex won.
+        for ob in sources:
+            self.object_geometry(ob,dg,self.sources,False)
+        if self.sources.nearest_point(self.start_mouse,source_pick_radii(self.pick_radius)[0]) is None:
+            for ob in sources:
+                self.object_geometry(ob,dg,self.sources,True,points=False)
+        # Delay unrelated meshes until a valid grab is confirmed.
+        self.object_target_candidates = []
+        if self.need_targets:
+            for ob in visible:
+                if ob in selected:
+                    continue
+                parent=ob.parent
+                while parent and parent not in selected:
+                    parent=parent.parent
+                if parent is None:
+                    self.object_target_candidates.append(ob)
+
+    def pick_object_face(self, context):
+        # The scene ray cast uses Blender's evaluated geometry acceleration.
+        # No Python polygon traversal, additional BVH, or vertex count cutoff.
+        # Only the foremost visible selected mesh is accepted as a face source.
+        origin, direction = self.ray(self.start_mouse)
+        dg = context.evaluated_depsgraph_get()
+        hit, location, _normal, _face_index, ob, _matrix = context.scene.ray_cast(dg, origin, direction)
+        if not hit or ob is None:
+            return None
+        original = getattr(ob, 'original', ob)
+        if (original.type != 'MESH' or original not in context.selected_objects
+                or original not in context.visible_objects):
+            return None
+        projected, _, depth = self.project(location)
+        if projected is None:
+            return None
+        return (0.0, location.copy(), depth)
+
+    def prepare_object_targets(self,context):
+        dg=context.evaluated_depsgraph_get()
+        for ob in self.object_target_candidates:
+            self.object_geometry(ob,dg,self.targets,True)
+        self.object_target_candidates=[]
+
+    def prepare_edit(self, context):
+        dg = context.evaluated_depsgraph_get()
+        in_edit = set(context.objects_in_mode)
+        for ob in edit_objects(context):
+            bm = bmesh.from_edit_mesh(ob.data)
+            if self.need_targets:
+                self.count_geometry(len(bm.verts))
+            mat = ob.matrix_world.copy()
+            inv = mat.to_3x3().inverted_safe()
+            saved = []
+            points = {}
+            screens = {}
+            for v in bm.verts:
+                if v.hide or (not v.select and not self.need_targets):
+                    continue
+                if not self.need_targets:
+                    self.count_geometry(1)
+                w = mat @ v.co
+                s = self.project(w)
+                if v.select or self.need_edges or self.need_faces or self.need_face_centers:
+                    points[v] = w
+                    if v.select or self.need_edges:
+                        screens[v] = s
+                if v.select:
+                    saved.append((v, v.co.copy()))
+                    self.add_point(self.sources, w, s)
+                elif self.need_points:
+                    self.add_point(self.targets, w, s)
+            if saved:
+                self.meshes.append((ob.data, bm, inv, saved))
+            for e in bm.edges:
+                a,b = e.verts
+                if not e.hide and a in points and b in points:
+                    if a.select and b.select:
+                        self.add_edge(points[a], points[b], screens[a], screens[b], index=self.sources)
+                    elif self.need_edges and not a.select and not b.select:
+                        self.add_edge(points[a], points[b], screens[a], screens[b])
+            if self.need_faces or self.need_face_centers:
+                for f in bm.faces:
+                    if not f.hide and all(v in points and not v.select for v in f.verts):
+                        self.add_face([points[v] for v in f.verts])
+        if self.need_targets:
+            for ob in context.visible_objects:
+                if ob.type == 'MESH' and ob not in in_edit:
+                    self.object_geometry(ob,dg,self.targets,True)
+
+    def prepare_uv(self, context):
+        ts = context.tool_settings
+        sync = ts.use_uv_select_sync
+        mode = ts.uv_select_mode
+        # Geometry identity is irrelevant for UV snap targets: coincident UV
+        # coordinates and identical UV edges give exactly the same snap point.
+        target_points, target_edges = set(), set()
+        source_points, source_edges = set(), set()
+        for ob in edit_objects(context):
+            bm = bmesh.from_edit_mesh(ob.data)
+            layer = bm.loops.layers.uv.active
+            if layer is None:
+                continue
+            saved = []
+            for f in bm.faces:
+                if f.hide or (not sync and not f.select):
+                    continue
+                loops = list(f.loops)
+                flags = [uv_selection(bm, f, l, layer, sync, mode) for l in loops]
+                if not self.need_targets and not any(flags):
+                    continue
+                self.count_geometry(len(loops))
+                points = [l[layer].uv.copy() for l in loops]
+                projected = [None]*len(loops)
+                def project_at(i):
+                    if projected[i] is None:
+                        projected[i] = self.project(points[i])
+                    return projected[i]
+                for i,l in enumerate(loops):
+                    w = points[i]
+                    key = (w.x,w.y)
+                    j = (i+1)%len(loops)
+                    if flags[i]:
+                        saved.append((l,w))
+                        # Keep only source candidates near the mouse, not all
+                        # corners of the selected island. All loops still move.
+                        pp = project_at(i)
+                        q = pp[0]
+                        if abs(q.x-self.start_mouse.x)<=self.pick_radius and abs(q.y-self.start_mouse.y)<=self.pick_radius and key not in source_points:
+                            source_points.add(key)
+                            self.add_point(self.sources,w,pp)
+                    elif self.need_points and key not in target_points:
+                        pp = project_at(i)
+                        q = pp[0]
+                        if -128<=q.x<=self.region.width+128 and -128<=q.y<=self.region.height+128:
+                            target_points.add(key)
+                            self.add_point(self.targets,w,pp)
+                    if (flags[i] and flags[j]) or (self.need_edges and not flags[i] and not flags[j]):
+                        source = flags[i]
+                        seen = source_edges if source else target_edges
+                        other = (points[j].x,points[j].y)
+                        edge_key = (key,other) if key<=other else (other,key)
+                        if edge_key in seen:
+                            continue
+                        pa,pb = project_at(i),project_at(j)
+                        qa,qb = pa[0],pb[0]
+                        if source:
+                            x,y = self.start_mouse
+                            r = self.pick_radius
+                            if max(qa.x,qb.x)<x-r or min(qa.x,qb.x)>x+r or max(qa.y,qb.y)<y-r or min(qa.y,qb.y)>y+r:
+                                continue
+                        elif max(qa.x,qb.x)<-128 or min(qa.x,qb.x)>self.region.width+128 or max(qa.y,qb.y)<-128 or min(qa.y,qb.y)>self.region.height+128:
+                            continue
+                        seen.add(edge_key)
+                        self.add_edge(w,points[j],pa,pb,index=self.sources if source else self.targets)
+            if saved:
+                self.uvs.append((ob.data,bm,layer,saved))
+
+    def raw_position(self, mouse):
+        if self.uv:
+            return Vector(self.region.view2d.region_to_view(round(mouse.x), round(mouse.y)))
+        return view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, mouse, self.base)
+
+    def grid_steps(self):
+        if self.uv:
+            uv = self.space.uv_editor
+            source = getattr(uv, 'grid_shape_source', 'DYNAMIC')
+            if source == 'PIXEL' and self.image_size and min(self.image_size)>0:
+                return (1/self.image_size[0],1/self.image_size[1])
+            if source == 'FIXED':
+                subdiv = getattr(uv, 'custom_grid_subdivisions', (8,8))
+                return tuple(1/max(1,n) for n in subdiv)
+            # Estimate visible dynamic grid spacing using the region scale.
+            v = self.region.view2d
+            a = Vector(v.region_to_view(0,0))
+            b = Vector(v.region_to_view(64,64))
+            return tuple(2**math.ceil(math.log2(max(abs(x),1e-8))) for x in b-a)
+        overlay = self.space.overlay
+        step = max(1e-8, float(getattr(overlay, 'grid_scale_unit', getattr(overlay,'grid_scale',1.0))))
+        return (step,)*3
+
+    def ray(self, mouse):
+        return (view3d_utils.region_2d_to_origin_3d(self.region,self.rv3d,mouse,clamp=10000.0),
+                view3d_utils.region_2d_to_vector_3d(self.region,self.rv3d,mouse))
+
+    def grid_position(self, p, mouse, absolute):
+        steps = self.grid_steps()
+        if not absolute:
+            return self.base + Vector([quantize(v,step) for v,step in zip(p-self.base,steps)])
+        if not self.uv and self.settings.floor_grid and self.axis is None and self.rv3d.is_perspective:
+            origin,direction = self.ray(mouse)
+            if abs(direction.z)>1e-8:
+                t=-origin.z/direction.z
+                if t>=0:
+                    p=origin+direction*t
+                    return Vector((quantize(p.x,steps[0]),quantize(p.y,steps[1]),0.0))
+        return Vector([quantize(v, step) for v,step in zip(p,steps)])
+
+    def move(self, delta):
+        for ob, mat in self.objects:
+            m = mat.copy()
+            m.translation = mat.translation + delta
+            ob.matrix_world = m
+        for mesh, bm, inv, saved in self.meshes:
+            d = inv @ delta
+            for v, original in saved:
+                if v.is_valid:
+                    v.co = original + d
+            bm.normal_update()
+            bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
+        for mesh, bm, layer, saved in self.uvs:
+            if not bm.is_valid:
+                raise RuntimeError('UV mesh changed during the drag')
+            dx,dy = delta
+            for loop, original in saved:
+                if loop.is_valid:
+                    loop[layer].uv = (original.x+dx,original.y+dy)
+            # UV translation never changes mesh topology or tessellation.
+            bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
+            mesh.update_tag()
+        if self.uv:
+            for area in self.screen.areas:
+                if area.type in {'IMAGE_EDITOR','VIEW_3D'}:
+                    area.tag_redraw()
+
+    def update(self, event, force=False):
+        stamp = perf_counter()
+        if not force and self.heavy_drag and stamp-self.last_update_time < self.update_interval:
+            return
+        self.last_update_time = stamp
+        mouse = Vector((event.mouse_x-self.region.x, event.mouse_y-self.region.y)) + self.offset
+        if self.uv:
+            raw=Vector(self.region.view2d.region_to_view(event.mouse_x-self.region.x,event.mouse_y-self.region.y))+self.uv_offset
+        else:
+            raw = self.raw_position(mouse)
+        p = raw
+        kind = 'Free'
+        radius = self.settings.radius
+        elements = snap_modes(self.ts, self.uv)
+        if snapping_enabled(self.ts,self.uv,event.ctrl):
+            candidates = []
+            if 'VERTEX' in elements:
+                hit = self.targets.nearest_point(mouse,radius)
+                if hit:
+                    candidates.append((hit[0],0,hit[1],'Vertex'))
+            midpoint_enabled = 'EDGE_MIDPOINT' in elements or (self.uv and self.settings.uv_midpoint and 'EDGE' in elements)
+            if midpoint_enabled:
+                hit = self.targets.nearest_edge(mouse, radius if 'EDGE' not in elements else min(radius, 12), True)
+                if hit:
+                    candidates.append((hit[0],1,hit[1],'Midpoint'))
+            if 'EDGE' in elements:
+                hit = self.targets.nearest_edge(mouse,radius)
+                if hit:
+                    candidates.append((hit[0],2,hit[1],'Edge'))
+            if 'FACE_MIDPOINT' in elements:
+                hit = self.face_centers.nearest_point(mouse,radius)
+                if hit:
+                    candidates.append((hit[0],2,hit[1],'Face Center'))
+            if candidates:
+                # A midpoint or vertex near the pointer wins over its containing edge.
+                _,_,p,kind=min(candidates,key=lambda x:(x[1],x[0]))
+            elif 'FACE' in elements and self.face_tree is not None:
+                origin,direction=self.ray(mouse)
+                hit=self.face_tree.ray_cast(origin,direction)
+                if hit[0] is not None:
+                    p,kind=hit[0],'Face'
+            if kind=='Free' and ('GRID' in elements or 'INCREMENT' in elements):
+                absolute = 'GRID' in elements or bool(getattr(self.ts,'use_snap_uv_grid_absolute' if self.uv else 'use_snap_grid_absolute',False))
+                p=self.grid_position(raw,mouse,absolute)
+                kind='Grid' if absolute else 'Increment'
+        delta = p-self.base
+        if self.axis is not None:
+            delta = Vector([v if i==self.axis else 0.0 for i,v in enumerate(delta)])
+        self.current = self.base+delta
+        self.kind = kind
+        if (self.current-self.last_applied).length_squared > 1e-18:
+            self.move(delta)
+            self.last_applied = self.current.copy()
+            if self.heavy_drag:
+                # Leave room for Blender redraw and input processing on dense selections.
+                cost = perf_counter()-stamp
+                self.update_interval = max(DRAG_INTERVAL,min(0.20,cost*1.35))
+        self.area.header_text_set('Grab & Snap | '+self.source_kind+' → '+kind+' | '+('XYZ'[self.axis] if self.axis is not None else 'Free axes')+' | Ctrl: invert snapping | Esc: cancel')
+        self.area.tag_redraw()
+
+    def _draw_snap_overlay(self):
+        if bpy.context.area != self.area or bpy.context.region != self.region:
+            return
+        s,_,_ = self.project(self.current)
+        base,_,_ = self.project(self.base)
+        if s is None:
+            return
+        shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+        gpu.state.blend_set('ALPHA')
+        try:
+            def lines(vertices, color):
+                shader.bind()
+                shader.uniform_float('color',color)
+                batch_for_shader(shader,'LINES',{'pos':[(p[0],p[1],0.0) for p in vertices]}).draw(shader)
+            if base is not None:
+                lines([base,s],(.7,.8,.9,.45))
+            x,y = s
+            color = (.25,1.0,.62,1.0) if self.kind!='Free' else (1.0,.72,.15,1.0)
+            n = 4 if self.kind=='Midpoint' else 24
+            ring = [Vector((x+math.cos(i*math.tau/n)*9,y+math.sin(i*math.tau/n)*9)) for i in range(n)]
+            lines([p for i in range(n) for p in (ring[i],ring[(i+1)%n])],color)
+            lines([(x-5,y),(x+5,y),(x,y-5),(x,y+5)],color)
+            blf.size(0,13)
+            blf.color(0,*color)
+            blf.position(0,x+14,y+13,0)
+            blf.draw(0,self.kind)
+        finally:
+            gpu.state.blend_set('NONE')
+
+    def cleanup(self):
+        if getattr(self,'handler',None) is not None:
+            try:
+                self.space_class.draw_handler_remove(self.handler,'WINDOW')
+            except (ValueError, ReferenceError):
+                pass
+            self.handler = None
+        try:
+            self.area.header_text_set(None)
+            self.area.tag_redraw()
+        except ReferenceError:
+            pass
+        self.sources = self.targets = self.face_centers = self.face_tree = None
+        self.face_vertices = []
+        self.face_polygons = []
+        self.objects = []
+        self.object_target_candidates = []
+        self.meshes = []
+        self.uvs = []
+        for i, op in enumerate(ACTIVE):
+            if op is self:
+                del ACTIVE[i]
+                break
+
+    def invoke(self, context, event):
+        if ACTIVE:
+            return {'CANCELLED'}
+        self.area,self.region = context.area,context.region
+        self.uv = self.area.type=='IMAGE_EDITOR'
+        self.settings = context.scene.vgs_settings
+        self.ts = context.tool_settings
+        self.space = context.space_data
+        self.screen = context.screen
+        self.elements = snap_modes(self.ts,self.uv)
+        self.need_faces = not self.uv and 'FACE' in self.elements
+        self.need_face_centers = not self.uv and 'FACE_MIDPOINT' in self.elements
+        self.need_points = 'VERTEX' in self.elements
+        self.need_edges = bool(self.elements & {'EDGE','EDGE_MIDPOINT'})
+        # Index enabled types even with magnet off: Ctrl can invert it mid-drag.
+        self.need_targets = self.need_points or self.need_edges or self.need_faces or self.need_face_centers
+        self.face_vertices,self.face_polygons = [],[]
+        self.face_centers = ScreenIndex()
+        self.face_tree = None
+        self.rv3d = None if self.uv else context.region_data
+        if not self.uv and self.rv3d is None:
+            return {'CANCELLED'}
+        self.projection = None if self.uv else self.rv3d.perspective_matrix.copy()
+        if self.uv:
+            self.uv_view_min = Vector(self.region.view2d.region_to_view(0,0))
+            top = Vector(self.region.view2d.region_to_view(self.region.width,self.region.height))
+            ext = top-self.uv_view_min
+            if min(abs(ext.x),abs(ext.y)) < 1e-12:
+                return {'CANCELLED'}
+            self.uv_view_scale = Vector((self.region.width/ext.x,self.region.height/ext.y))
+        image = context.space_data.image if self.uv else None
+        self.image_size = tuple(image.size) if image else None
+        self.sources,self.targets = ScreenIndex(2 if self.uv else 3),ScreenIndex(2 if self.uv else 3)
+        self.geometry_count = 0
+        self.objects,self.meshes,self.uvs = [],[],[]
+        self.axis = None
+        self.handler = None
+        self.kind = 'Free'
+        self.moved = False
+        # Use the actual press position, not a previous drag event's coordinates.
+        self.start_mouse = Vector((event.mouse_region_x, event.mouse_region_y))
+        self.pick_radius = self.settings.radius
+        self.last_update_time = -math.inf
+        self.update_interval = DRAG_INTERVAL
+        self.heavy_drag = False
+        try:
+            if self.uv:
+                self.prepare_uv(context)
+            elif context.mode=='OBJECT':
+                self.prepare_objects(context)
+            else:
+                self.prepare_edit(context)
+            hit, source_kind = pick_source(self.sources, self.start_mouse, self.pick_radius)
+            if hit is None and not self.uv and context.mode == 'OBJECT' and self.settings.face_grab and self.objects:
+                hit = self.pick_object_face(context)
+                if hit is not None:
+                    source_kind = 'Face'
+            self.source_kind = source_kind
+            if not hit or not (self.objects or self.meshes or self.uvs):
+                if not self.release_confirm:
+                    self.report({'INFO'},'Select geometry and hover a selected vertex, edge or object face before invoking Vertex Grab Snap')
+                self.cleanup()
+                return {'PASS_THROUGH'} if self.release_confirm else {'CANCELLED'}
+            if context.mode=='OBJECT' and not self.uv:
+                self.prepare_object_targets(context)
+            if self.face_polygons:
+                self.face_tree=BVHTree.FromPolygons(self.face_vertices,self.face_polygons)
+                self.face_vertices.clear()
+                self.face_polygons.clear()
+            moving_count = sum(len(item[-1]) for item in self.meshes) + sum(len(item[-1]) for item in self.uvs)
+            self.heavy_drag = moving_count >= HEAVY_SELECTION or self.geometry_count >= 100_000
+            # Source index is no longer needed once the grab point is known.
+            self.sources = None
+            self.targets.points.flush()
+            self.targets.edges.flush()
+            self.face_centers.points.flush()
+            self.base = hit[1].copy()
+            self.current = self.base.copy()
+            self.last_applied = self.current.copy()
+            self.offset = self.project(self.base)[0]-self.start_mouse
+            # Use a floating UV mouse offset, avoiding integer projection errors.
+            if self.uv:
+                self.uv_offset=self.base-Vector(self.region.view2d.region_to_view(round(self.start_mouse.x), round(self.start_mouse.y)))
+            self.space_class = bpy.types.SpaceImageEditor if self.uv else bpy.types.SpaceView3D
+            self.handler = self.space_class.draw_handler_add(self._draw_snap_overlay,(), 'WINDOW','POST_PIXEL')
+            ACTIVE.append(self)
+            context.window_manager.modal_handler_add(self)
+            self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel')
+            self.area.tag_redraw()
+            return {'RUNNING_MODAL'}
+        except Exception as exc:
+            self.cleanup()
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+
+    def cancel(self, context):
+        try:
+            self.move(Vector((0,0) if self.uv else (0,0,0)))
+        finally:
+            self.cleanup()
+
+    def modal(self, context, event):
+        try:
+            if event.type == 'WINDOW_DEACTIVATE':
+                self.cancel(context)
+                return {'CANCELLED'}
+            if event.type in {'ESC','RIGHTMOUSE'} and event.value=='PRESS':
+                self.cancel(context)
+                return {'CANCELLED'}
+            if ((event.type=='LEFTMOUSE' and event.value==('RELEASE' if self.release_confirm else 'PRESS')) or
+                    (event.type in {'RET','NUMPAD_ENTER'} and event.value=='PRESS')):
+                if self.moved or (Vector((event.mouse_x-self.region.x,event.mouse_y-self.region.y))-self.start_mouse).length>=2:
+                    self.moved = True
+                    self.update(event, force=True)
+                self.cleanup()
+                return {'FINISHED'} if self.moved else {'CANCELLED'}
+            if event.value=='PRESS' and event.type in {'X','Y','Z'}:
+                axis = 'XYZ'.index(event.type)
+                if not self.uv or axis<2:
+                    self.axis = None if self.axis==axis else axis
+                    self.moved = True
+                    self.update(event, force=True)
+            elif event.type in {'MOUSEMOVE','INBETWEEN_MOUSEMOVE','LEFT_CTRL','RIGHT_CTRL'}:
+                if self.moved or (Vector((event.mouse_x-self.region.x,event.mouse_y-self.region.y))-self.start_mouse).length>=2:
+                    self.moved = True
+                    self.update(event, force=event.type in {'LEFT_CTRL','RIGHT_CTRL'})
+            return {'RUNNING_MODAL'}
+        except Exception as exc:
+            try:
+                self.cancel(context)
+            except Exception:
+                self.cleanup()
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+
+
+def draw_settings(context, layout, tool):
+    s = context.scene.vgs_settings
+    layout.label(text='Uses Blender Snapping')
+    if context.area.type=='VIEW_3D':
+        layout.prop(s,'floor_grid',text='Floor Grid')
+        if context.mode == 'OBJECT':
+            layout.prop(s,'face_grab',text='Face Grab', toggle=True)
+        layout.prop(context.space_data, 'show_gizmo_object_translate', text='Move Gizmo', toggle=True)
+        if not context.space_data.show_gizmo:
+            layout.prop(context.space_data, 'show_gizmo', text='Show Gizmos', toggle=True)
+    else:
+        layout.prop(s,'uv_midpoint',text='Edge Centers')
+    layout.prop(s,'radius',text='Pick Radius')
+
+
+class VGS_ToolBase:
+    # New keymap label prevents a saved v1.0.4 drag binding from being reused.
+    bl_label = 'Grab & Snap'
+    bl_description = 'Drag a selected vertex, edge, midpoint or object face; use the native Move gizmo for pivot movement'
+    bl_icon = str(Path(__file__).resolve().parent / 'icons' / 'grab_snap_108')
+    bl_widget = 'VIEW3D_GGT_xform_gizmo'
+    bl_operator = 'vgs.grab'
+    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS'}, {'properties':[('release_confirm',True)]}),
+                 ('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS','ctrl':True}, {'properties':[('release_confirm',True)]}),)
+    draw_settings = staticmethod(draw_settings)
+
+
+class VGS_WST_object(VGS_ToolBase, WorkSpaceTool):
+    bl_space_type = 'VIEW_3D'
+    bl_context_mode = 'OBJECT'
+    bl_idname = 'vgs.object_grab'
+
+
+class VGS_WST_edit(VGS_ToolBase, WorkSpaceTool):
+    bl_space_type = 'VIEW_3D'
+    bl_context_mode = 'EDIT_MESH'
+    bl_idname = 'vgs.edit_grab'
+
+
+class VGS_WST_uv(VGS_ToolBase, WorkSpaceTool):
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_context_mode = 'UV'
+    bl_idname = 'vgs.uv_grab'
+    bl_widget = 'IMAGE_GGT_gizmo2d_translate'
+
+
+def register():
+    classes = []
+    scene_property = False
+    try:
+        for cls in (VGS_Settings, VGS_OT_grab):
+            bpy.utils.register_class(cls)
+            classes.append(cls)
+        bpy.types.Scene.vgs_settings = PointerProperty(type=VGS_Settings)
+        scene_property = True
+        for tool in (VGS_WST_object, VGS_WST_edit, VGS_WST_uv):
+            # Standalone tool: no tool group/separator or global keymap changes.
+            bpy.utils.register_tool(tool, after={'builtin.move'}, separator=False, group=False)
+            REGISTERED_TOOLS.append(tool)
+        # Blender's native transform widget uses viewport flags for custom tools.
+        # Initialize translation in open 3D viewports; keep the native toggle editable.
+        wm = bpy.context.window_manager
+        if wm is not None:
+            for window in wm.windows:
+                for area in window.screen.areas:
+                    if area.type == 'VIEW_3D':
+                        area.spaces.active.show_gizmo_object_translate = True
+                        area.tag_redraw()
+    except Exception:
+        for tool in reversed(REGISTERED_TOOLS):
+            try:
+                bpy.utils.unregister_tool(tool)
+            except Exception:
+                pass
+        REGISTERED_TOOLS.clear()
+        if scene_property and hasattr(bpy.types.Scene, 'vgs_settings'):
+            del bpy.types.Scene.vgs_settings
+        for cls in reversed(classes):
+            try:
+                bpy.utils.unregister_class(cls)
+            except Exception:
+                pass
+        raise
+
+
+def unregister():
+    for op in list(ACTIVE):
+        try:
+            op.cancel(bpy.context)
+        except Exception:
+            op.cleanup()
+    for tool in reversed(REGISTERED_TOOLS):
+        try:
+            bpy.utils.unregister_tool(tool)
+        except (RuntimeError, ValueError, ReferenceError, KeyError):
+            pass
+    REGISTERED_TOOLS.clear()
+    if hasattr(bpy.types.Scene, 'vgs_settings'):
+        del bpy.types.Scene.vgs_settings
+    for cls in (VGS_OT_grab, VGS_Settings):
+        if getattr(cls, 'is_registered', False):
+            bpy.utils.unregister_class(cls)
+
+
+if __name__ == '__main__':
+    register()
