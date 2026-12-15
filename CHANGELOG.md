@@ -1,0 +1,61 @@
+# Changelog
+
+## 1.0.13 — Public release preparation
+- Converted to extension-only metadata; removed legacy `bl_info`.
+- Added public documentation, license identification, and reproducible toolbar icon source to the repository.
+- Retains the 1.0.12 movement, snapping, gizmo and performance implementation.
+
+## 1.0.3 changes
+- Native 3D/UV snap switches and target modes replace the independent target selector.
+- Absolute floor grid snapping, relative increment snapping, UV grid/pixel spacing derived from UV editor settings. Dynamic grid spacing is estimated from view scale.
+- Edge midpoint snapping in 3D and UVs, with priority over ordinary edges near their centers.
+- Distinct toolbar icon and native move gizmo bindings.
+- UV selection handling for legacy and newer BMesh APIs, UV motion uses direct View2D coordinates, UV data update and redraw.
+- Face projection and face center targets in 3D, where enabled and supported.
+- Keeps the callback naming fix from 1.0.2.
+
+## 1.0.4
+Grab selected edges at any point, with priority for nearby vertices and edge midpoints. Native Move gizmo remains separate from geometry dragging. In 3D, enable Move Gizmo in the tool header if hidden, and enable viewport gizmos. UV uses the native 2D translate widget.
+
+## 1.0.5
+Restores left mouse PRESS activation in all three modes; uses the current mouse position instead of previous press fields. Uses a new tool label to avoid stale v1.0.4 keymaps. Bundles an original native-style VCO geometry toolbar icon. Enables the native translation gizmo flag in currently open 3D viewports on registration (this is a viewport display setting, not a global keymap change); toggle it from the tool header if desired. Newly opened viewports may require enabling Move Gizmo. Gizmo hit handling is native and depends on Blender gizmo visibility and keymap preferences. No permanent timers or handlers. Interactive tests still required.
+
+## 1.0.6
+Replaces the toolbar icon with a wireframe cube, edge grab handle, dashed guide and crosshair target. No interaction or snapping logic changes.
+
+## 1.0.7
+Refines the toolbar icon: complete cube silhouette with an open lower-right edge, square vertex handle, four dash guide and separated crosshair. No movement or snapping logic changes.
+
+
+## 1.0.8
+Slightly enlarges and recenters the toolbar icon so it aligns better with Blender's icon column. Tool behavior is unchanged.
+
+
+## 1.0.9 — Dense geometry performance
+- Build only enabled target types, and skip external target meshes for grid-only snapping.
+- Restrict source index to the mouse neighborhood and discard it after grabbing.
+- Deduplicate coincident UV target/source points and shared UV edges.
+- Reuse per-face UV projections and remove temporary vectors from nearest-hit distance calculations.
+- UV-only updates no longer recalculate mesh loop triangles.
+- Dense drags coalesce frequent motion events to at most 60 updates/sec (no timers); modifier changes, axis changes and final confirmation bypass the rate limit.
+- Raise the safety limit to 1 million relevant vertices or UV corners; large geometry may still be slow depending on selection and enabled modes.
+- Same toolbar icon, gizmo, snap settings, source picking and origin-preserving movement.
+
+
+## 1.0.10
+Removes the global 1,000,000 vertex/UV-corner rejection. Compact chunked exact vertex queries, bulk Object Mode coordinate projection and source/target filtering, less Edit Mode staging, adaptive dense drag pacing, and release of temporary indexes. Uses Blender-bundled NumPy. Very dense edge/face indexes and selected edit/UV updates can still be slow and consume RAM; no guarantee of unlimited mesh size. No interactive Blender testing performed.
+
+
+## 1.0.11 — Large mesh optimization
+- Batch exact edge and midpoint queries using compact NumPy blocks with screen-space bounds, replacing per-edge Python hash entries. Bulk object edge indexing.
+- Object Mode: skip source edge indexing when a close vertex wins; defer unrelated targets until a valid grab is found. Combine object and projection matrices and only transform needed vertices to world space for vertex-only queries.
+- Read native snap_elements_base where available; retain fallback. Keep icon, keymaps, UV selection and gizmo unchanged.
+- No fixed geometry count rejection. Dense BMesh/UV coordinate updates, face trees, and edge targets still have CPU/RAM costs. Equidistant edge ties may select a different equally close edge.
+- Tested isolated point and edge math, including 1.1 million points; not tested interactively in Blender.
+
+
+## 1.0.12
+- More forgiving grab-source selection in Object Mode, Edit Mode and UV Editor. With the default 22 px pick radius, vertices take priority within 15.4 px and midpoints within 10.56 px; other edges use the full pick radius. These zones scale with Pick Radius.
+- Object Mode Face Grab (enabled by default): if no geometry point or edge wins, click-drag a visible selected mesh face from the actual surface hit location. Uses Blender's evaluated scene ray cast, without a separate face source index. Toggle Face Grab in the tool header. Source picking is independent of the native target snap modes.
+- Header shows the grabbed source type and current target type. Native gizmo, origins, icon and high-poly indexing are unchanged. Existing Floor Grid option still controls ground projection. Face grabbing is not added to Edit Mode or UV. Dense geometry can still favor nearby vertex/edge sources.
+- Static and isolated source-priority tests only; interactive Blender testing required.

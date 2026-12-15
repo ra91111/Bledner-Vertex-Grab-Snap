@@ -1,5 +1,7 @@
 # Vertex Grab Snap
 
+![Vertex Grab Snap — Grab any point. Snap precisely.](featured-image.png)
+
 **Grab anywhere. Snap precisely.**
 
 Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving selected objects, mesh elements and UV islands from an exact geometry point, rather than only from the object origin or selection pivot. Inspired by point-based snapping workflows in 3D modeling tools.
@@ -62,3 +64,14 @@ For absolute placement, use **Grid** instead of **Increment**. In UV editing, fi
 ## Privacy and license
 
 Runs locally; no network access, telemetry, external services or file writes by the add-on. Reads its bundled toolbar icon. Licensed under GPL-3.0-or-later; see LICENSE.txt. Development was AI-assisted. The tool is an independent project and is not affiliated with Blender Foundation or Autodesk.
+
+## Development
+
+The extension source lives at the repository root. The repository includes the editable icon triangle data and a reproducible generator. For distribution, use the separate installable release ZIP; do not install this GitHub source archive. To rebuild an extension without repository-only marketing assets, copy `__init__.py`, `blender_manifest.toml`, `LICENSE.txt` and `icons/` into a clean staging directory named `vertex_grab_snap`, then run:
+
+```bash
+blender --command extension build --source-dir vertex_grab_snap
+blender --command extension validate vertex_grab_snap-1.0.13.zip
+```
+
+See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
