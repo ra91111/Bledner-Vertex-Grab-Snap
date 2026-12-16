@@ -159,6 +159,7 @@ class LocalProjection:
         self.x=(u/divisor+1)*sx
         self.y=(v/divisor+1)*sy
         self.valid=w>1.e-8
+        self.bounds=(self.x.min(),self.x.max(),self.y.min(),self.y.max()) if len(w) else (0,0,0,0)
         self.point_boxes=self.boxes(self.x,self.y) if points else None
         self.pairs=None
         self.anchor=None
@@ -220,6 +221,10 @@ class LocalProjection:
         a,b=pairs.T
         return pairs[(code[a]&code[b])==0]
 
+    def distance_squared(self,p):
+        x0,x1,y0,y1=self.bounds
+        return max(x0-p.x,0.,p.x-x1)**2+max(y0-p.y,0.,p.y-y1)**2
+
     def nearest_edge(self,p,radius,midpoint):
         if self.pairs is None:
             return None
@@ -277,10 +282,15 @@ class ScreenIndex:
 
     def nearest_edge(self,p,radius,midpoint=False):
         hit = self.edges.nearest(p,radius,self.dimensions,midpoint)
-        for projection in self.projections:
-            candidate=projection.nearest_edge(p,radius if hit is None else hit[0],midpoint)
-            if candidate and (hit is None or candidate[0]<hit[0]):
-                hit=candidate
+        # Query the closest bounds first and retain the original tie order.
+        rank=-1
+        limit=radius if hit is None else hit[0]
+        for lower,i in sorted((proj.distance_squared(p),i) for i,proj in enumerate(self.projections)):
+            if lower>(limit+.001)**2:
+                break
+            candidate=self.projections[i].nearest_edge(p,limit,midpoint)
+            if candidate and (hit is None or (candidate[0],i)<(limit,rank)):
+                hit,rank,limit=candidate,i,candidate[0]
         return hit
 
 
@@ -309,7 +319,7 @@ def pick_source(index, mouse, radius):
 class VGS_Settings(PropertyGroup):
     direct_grab: BoolProperty(name='Direct Grab',description='Drag the visible mesh surface or UV island under the pointer without changing selection',default=False)
 
-    radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=64, min=4, max=64, subtype='PIXEL')
+    radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=64, min=4, max=128, subtype='PIXEL')
     face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
     uv_edges: BoolProperty(name='UV Edges',description='Include visible UV edges as snap targets alongside the native UV settings',default=False)
     uv_midpoint: BoolProperty(name='UV Midpoints',description='Include visible UV edge centers as snap targets alongside the native UV settings',default=False)
@@ -530,9 +540,19 @@ class VGS_OT_grab(Operator):
                     ai,bi=a[mask],b[mask]
                     rows=np.column_stack((screen_all[ai],screen_all[bi],world_all[ai],world_all[bi],weight_all[ai],weight_all[bi]))
                     index.edges.add_rows(rows)
-        if need_f:
-            for f in mesh.polygons:
-                self.add_point(self.face_centers,Vector(tuple(world_all[list(f.vertices)].mean(axis=0))))
+        if need_f and len(mesh.polygons):
+            # Batch n-gon centers without using a Python loop per polygon.
+            starts=np.empty(len(mesh.polygons),dtype=np.int32)
+            loops=np.empty(len(mesh.loops),dtype=np.int32)
+            mesh.polygons.foreach_get('loop_start',starts)
+            mesh.loops.foreach_get('vertex_index',loops)
+            sizes=np.diff(np.append(starts,len(loops)))
+            centers=np.add.reduceat(world_all[loops],starts,axis=0)/sizes[:,None]
+            clip=centers @ proj[:,:3].T+proj[:,3]
+            valid=clip[:,3]>1.e-8
+            xyz=clip[valid,:3]/clip[valid,3,None]
+            xy=(xyz[:,:2]+1.)*(self.region.width*.5,self.region.height*.5)
+            self.face_centers.points.add_rows(np.column_stack((xy,centers[valid],xyz[:,2])))
 
     def count_geometry(self, amount):
         # Count only for performance heuristics, never reject a mesh by count.
@@ -958,8 +978,8 @@ class VGS_OT_grab(Operator):
                     a,b=other,other.link_loop_next
                     if a.vert!=l.vert:
                         a,b=b,a
-                    if (a[layer].uv[:]==l[layer].uv[:] and
-                            b[layer].uv[:]==l.link_loop_next[layer].uv[:]):
+                    if ((a[layer].uv-l[layer].uv).length_squared<=1.e-12 and
+                            (b[layer].uv-l.link_loop_next[layer].uv).length_squared<=1.e-12):
                         island.add(adjacent)
                         todo.append(adjacent)
         return island
@@ -1070,6 +1090,7 @@ class VGS_OT_grab(Operator):
     def finish_edit(self):
         for mesh, bm, _, _ in self.meshes:
             if bm.is_valid:
+                bm.normal_update()
                 bmesh.update_edit_mesh(mesh, loop_triangles=True, destructive=False)
 
     def move(self, delta):
@@ -1077,10 +1098,17 @@ class VGS_OT_grab(Operator):
             ob.location = original + (inverse @ delta if inverse is not None else delta)
         for mesh, bm, inv, saved in self.meshes:
             d = inv @ delta
-            for v, original in saved:
-                if v.is_valid:
-                    v.co = original + d
-            bm.normal_update()
+            if getattr(self,'preview_edit',False) and len(saved)>=4096:
+                # Use Blender's native loop for preview. Confirm always writes exact
+                # coordinates from the snapshot, so incremental rounding cannot persist.
+                step=inv @ (self.current-self.last_applied)
+                bmesh.ops.translate(bm,vec=step,verts=self.preview_verts[mesh])
+            else:
+                for v, original in saved:
+                    if v.is_valid:
+                        v.co = original + d
+            if not getattr(self,'preview_edit',False):
+                bm.normal_update()
             bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
         for mesh, bm, layer, saved in self.uvs:
             if not bm.is_valid:
@@ -1119,15 +1147,15 @@ class VGS_OT_grab(Operator):
                 if hit:
                     candidates.append((hit[0],0,hit[1],'Vertex'))
             midpoint_enabled = 'EDGE_MIDPOINT' in elements
-            if midpoint_enabled:
+            if midpoint_enabled and not candidates:
                 hit = self.targets.nearest_edge(mouse, radius if 'EDGE' not in elements else min(radius, 12), True)
                 if hit:
                     candidates.append((hit[0],1,hit[1],'Midpoint'))
-            if 'EDGE' in elements:
+            if 'EDGE' in elements and not candidates:
                 hit = self.targets.nearest_edge(mouse,radius)
                 if hit:
                     candidates.append((hit[0],2,hit[1],'Edge'))
-            if 'FACE_MIDPOINT' in elements:
+            if 'FACE_MIDPOINT' in elements and (not candidates or candidates[0][1]==2):
                 hit = self.face_centers.nearest_point(mouse,radius)
                 if hit:
                     candidates.append((hit[0],2,hit[1],'Face Center'))
@@ -1155,7 +1183,11 @@ class VGS_OT_grab(Operator):
         self.kind = kind
         if (self.current-self.last_applied).length_squared > 1e-18:
             before_move = perf_counter()
-            self.move(delta)
+            self.preview_edit=bool(self.meshes)
+            try:
+                self.move(delta)
+            finally:
+                self.preview_edit=False
             elapsed = perf_counter()-stamp
             if bpy.context.window_manager.vgs_timings and (self.first_move or elapsed>.016):
                 print(f'[VGS] first={self.first_move} target={(before_move-stamp)*1000:.2f} ms apply={(elapsed+stamp-before_move)*1000:.2f} ms loaded={self.loaded} dense_reads={self.dense_reads} active={len(self.targets.projections)} mouse=({mouse.x:.0f},{mouse.y:.0f})')
@@ -1219,6 +1251,7 @@ class VGS_OT_grab(Operator):
         self.dense_cache = {}
         self.excluded = self.bounds_table = self.remaining = self.nearby = None
         self.meshes = []
+        self.preview_verts = {}
         self.uvs = []
         for i, op in enumerate(ACTIVE):
             if op is self:
@@ -1228,6 +1261,21 @@ class VGS_OT_grab(Operator):
     def invoke(self, context, event):
         if ACTIVE:
             return {'CANCELLED'}
+        self.pending=False
+        if self.release_confirm and event.type=='LEFTMOUSE' and event.value=='PRESS':
+            # Defer all mesh access. Some keymaps consume CLICK_DRAG before
+            # the workspace tool gets it, so track Blender's threshold here.
+            self.pending=True
+            self.region=context.region
+            self.press=(event.mouse_region_x,event.mouse_region_y)
+            inputs=bpy.context.preferences.inputs
+            self.threshold=max(1,inputs.drag_threshold_tablet if getattr(event,'is_tablet',False)
+                               else inputs.drag_threshold_mouse)
+            context.window_manager.modal_handler_add(self)
+            return {'RUNNING_MODAL'}
+        return self.begin_drag(context,event)
+
+    def begin_drag(self,context,event,press=None):
         started = perf_counter()
         self.object_mode = context.mode=='OBJECT' and context.area.type=='VIEW_3D'
         self.dense_targets = []
@@ -1239,7 +1287,7 @@ class VGS_OT_grab(Operator):
         self.first_move = True
         self.area,self.region = context.area,context.region
         self.uv = self.area.type=='IMAGE_EDITOR'
-        self.settings = context.scene.vgs_settings
+        self.settings = bpy.context.window_manager.vgs_settings
         self.direct = self.settings.direct_grab and (self.object_mode or self.uv)
         self.ts = context.tool_settings
         self.space = context.space_data
@@ -1249,7 +1297,6 @@ class VGS_OT_grab(Operator):
         self.need_face_centers = not self.uv and 'FACE_MIDPOINT' in self.elements
         self.need_points = 'VERTEX' in self.elements
         self.need_edges = bool(self.elements & {'EDGE','EDGE_MIDPOINT'})
-        self.magnet_off = not snapping_enabled(self.ts,self.uv,event.ctrl)
         self.need_targets = self.need_points or self.need_edges or self.need_faces or self.need_face_centers
         self.face_vertices,self.face_polygons = [],[]
         self.face_centers = ScreenIndex()
@@ -1275,7 +1322,9 @@ class VGS_OT_grab(Operator):
         self.kind = 'Free'
         self.moved = False
         # Use the actual press position, not a previous drag event's coordinates.
-        if event.value == 'CLICK_DRAG':
+        if press is not None:
+            self.start_mouse=Vector(press)
+        elif event.value == 'CLICK_DRAG':
             self.start_mouse = Vector((event.mouse_prev_press_x-self.region.x,
                                        event.mouse_prev_press_y-self.region.y))
         else:
@@ -1319,6 +1368,7 @@ class VGS_OT_grab(Operator):
                 self.face_vertices.clear()
                 self.face_polygons.clear()
             moving_count = sum(len(item[-1]) for item in self.meshes) + sum(len(item[-1]) for item in self.uvs)
+            self.preview_verts={mesh:[v for v,_ in saved] for mesh,_,_,saved in self.meshes if len(saved)>=4096}
             self.heavy_drag = moving_count >= HEAVY_SELECTION or self.geometry_count >= 100_000
             # Source index is no longer needed once the grab point is known.
             self.sources = None
@@ -1335,7 +1385,8 @@ class VGS_OT_grab(Operator):
             self.space_class = bpy.types.SpaceImageEditor if self.uv else bpy.types.SpaceView3D
             self.handler = self.space_class.draw_handler_add(self._draw_snap_overlay,(), 'WINDOW','POST_PIXEL')
             ACTIVE.append(self)
-            context.window_manager.modal_handler_add(self)
+            if press is None:
+                context.window_manager.modal_handler_add(self)
             ignored = []
             if getattr(self.ts,'use_proportional_edit_objects' if self.object_mode else 'use_proportional_edit',False):
                 ignored.append('proportional editing')
@@ -1362,6 +1413,9 @@ class VGS_OT_grab(Operator):
             return {'CANCELLED'}
 
     def cancel(self, context):
+        if getattr(self,'pending',False):
+            self.pending=False
+            return
         try:
             self.move(Vector((0,0) if self.uv else (0,0,0)))
             self.finish_edit()
@@ -1369,6 +1423,27 @@ class VGS_OT_grab(Operator):
             self.cleanup()
 
     def modal(self, context, event):
+        if self.pending:
+            if event.type in {'ESC','RIGHTMOUSE','WINDOW_DEACTIVATE'} or context.region!=self.region:
+                return {'CANCELLED'}
+            released=event.type=='LEFTMOUSE' and event.value=='RELEASE'
+            if not released and event.type not in {'MOUSEMOVE','INBETWEEN_MOUSEMOVE'}:
+                return {'RUNNING_MODAL'}
+            dx=event.mouse_x-self.region.x-self.press[0]
+            dy=event.mouse_y-self.region.y-self.press[1]
+            if max(abs(dx),abs(dy))<self.threshold:
+                if not released:
+                    return {'RUNNING_MODAL'}
+                if context.area.type=='IMAGE_EDITOR':
+                    pos=self.region.view2d.region_to_view(*self.press)
+                    bpy.ops.uv.select(location=pos,deselect_all=True)
+                else:
+                    bpy.ops.view3d.select(location=self.press,deselect_all=True)
+                return {'CANCELLED'}
+            self.pending=False
+            result=self.begin_drag(context,event,self.press)
+            if 'RUNNING_MODAL' not in result:
+                return {'CANCELLED','PASS_THROUGH'} if 'PASS_THROUGH' in result else result
         try:
             if event.type == 'WINDOW_DEACTIVATE':
                 self.cancel(context)
@@ -1381,6 +1456,8 @@ class VGS_OT_grab(Operator):
                 if self.moved or (Vector((event.mouse_x-self.region.x,event.mouse_y-self.region.y))-self.start_mouse).length>=2:
                     self.moved = True
                     self.update(event, force=True)
+                    if self.preview_verts:
+                        self.move(self.current-self.base)
                     self.finish_edit()
                 self.cleanup()
                 return {'FINISHED'} if self.moved else {'CANCELLED'}
@@ -1405,7 +1482,7 @@ class VGS_OT_grab(Operator):
 
 
 def draw_settings(context, layout, tool):
-    s = context.scene.vgs_settings
+    s = context.window_manager.vgs_settings
     if context.mode=='OBJECT' or context.area.type=='IMAGE_EDITOR':
         layout.prop(s,'direct_grab',toggle=True)
     if context.area.type=='VIEW_3D':
@@ -1429,8 +1506,8 @@ class VGS_ToolBase:
     bl_icon = str(Path(__file__).resolve().parent / 'icons' / 'grab_snap_108')
     bl_widget = 'VIEW3D_GGT_xform_gizmo'
     bl_operator = 'vgs.grab'
-    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'CLICK_DRAG'}, {'properties':[('release_confirm',True)]}),
-                 ('vgs.grab', {'type':'LEFTMOUSE','value':'CLICK_DRAG','ctrl':True}, {'properties':[('release_confirm',True)]}),)
+    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS'}, {'properties':[('release_confirm',True)]}),
+                 ('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS','ctrl':True}, {'properties':[('release_confirm',True)]}),)
     draw_settings = staticmethod(draw_settings)
 
 
@@ -1455,13 +1532,13 @@ class VGS_WST_uv(VGS_ToolBase, WorkSpaceTool):
 
 def register():
     classes = []
-    scene_property = False
+    settings_registered = False
     try:
         for cls in (VGS_Settings, VGS_OT_grab):
             bpy.utils.register_class(cls)
             classes.append(cls)
-        bpy.types.Scene.vgs_settings = PointerProperty(type=VGS_Settings)
-        scene_property = True
+        bpy.types.WindowManager.vgs_settings = PointerProperty(type=VGS_Settings,options={'SKIP_SAVE'})
+        settings_registered = True
         bpy.types.WindowManager.vgs_timings = BoolProperty(name='Timings', default=False,
             options={'SKIP_SAVE'}, description='Print drag timings in milliseconds to the system console')
         for tool in (VGS_WST_object, VGS_WST_edit, VGS_WST_uv):
@@ -1477,8 +1554,8 @@ def register():
         REGISTERED_TOOLS.clear()
         if hasattr(bpy.types.WindowManager, 'vgs_timings'):
             del bpy.types.WindowManager.vgs_timings
-        if scene_property and hasattr(bpy.types.Scene, 'vgs_settings'):
-            del bpy.types.Scene.vgs_settings
+        if settings_registered and hasattr(bpy.types.WindowManager, 'vgs_settings'):
+            del bpy.types.WindowManager.vgs_settings
         for cls in reversed(classes):
             try:
                 bpy.utils.unregister_class(cls)
@@ -1501,8 +1578,8 @@ def unregister():
     REGISTERED_TOOLS.clear()
     if hasattr(bpy.types.WindowManager, 'vgs_timings'):
         del bpy.types.WindowManager.vgs_timings
-    if hasattr(bpy.types.Scene, 'vgs_settings'):
-        del bpy.types.Scene.vgs_settings
+    if hasattr(bpy.types.WindowManager, 'vgs_settings'):
+        del bpy.types.WindowManager.vgs_settings
     for cls in (VGS_OT_grab, VGS_Settings):
         if getattr(cls, 'is_registered', False):
             bpy.utils.unregister_class(cls)

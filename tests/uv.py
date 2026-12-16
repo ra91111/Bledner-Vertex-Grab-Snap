@@ -10,7 +10,7 @@ env=runpy.run_path(str(Path(__file__).with_name('drag.py')))
 addon=env['addon']
 addon.register()
 ctx=bpy.context
-print('DEFAULT RADIUS',ctx.scene.vgs_settings.radius)
+print('DEFAULT RADIUS',ctx.window_manager.vgs_settings.radius)
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.object.delete()
 bpy.ops.mesh.primitive_grid_add(x_subdivisions=160,y_subdivisions=160,size=2)
@@ -73,7 +73,7 @@ bpy.ops.object.mode_set(mode='OBJECT')
 addon.unregister()
 print('UV PASS')
 addon.register()
-assert ctx.scene.vgs_settings.radius==64
+assert ctx.window_manager.vgs_settings.radius==64
 # Ray-pick an unselected mesh, leave the original selection unchanged.
 bpy.ops.object.select_all(action='DESELECT')
 bpy.ops.mesh.primitive_cube_add(size=.25,location=(.6,0,0))
@@ -121,7 +121,7 @@ print('DIRECT PASS')
 addon.register()
 bpy.ops.object.select_all(action='DESELECT')
 bpy.ops.mesh.primitive_cube_add()
-ctx.scene.vgs_settings.direct_grab=True
+ctx.window_manager.vgs_settings.direct_grab=True
 for sync in (False,True,False):
     bpy.ops.object.editmode_toggle()
     bpy.ops.mesh.select_all(action='SELECT')
@@ -140,7 +140,7 @@ addon.unregister()
 print('UV MODE SWITCH PASS')
 # Exercise the real invoke/modal methods with synthetic pixel coordinates.
 addon.register()
-ctx.scene.vgs_settings.direct_grab=True
+ctx.window_manager.vgs_settings.direct_grab=True
 bpy.ops.object.editmode_toggle()
 bpy.ops.mesh.select_all(action='SELECT')
 class UVContext:
@@ -189,7 +189,7 @@ bpy.ops.mesh.select_all(action='SELECT')
 ts.use_uv_select_sync=False
 ts.snap_uv_element={'VERTEX'}
 ts.use_snap_uv=True
-settings=ctx.scene.vgs_settings
+settings=ctx.window_manager.vgs_settings
 settings.direct_grab=True
 assert not settings.uv_edges and not settings.uv_midpoint
 def layout():

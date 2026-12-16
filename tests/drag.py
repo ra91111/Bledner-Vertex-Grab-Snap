@@ -15,7 +15,7 @@ addon = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = addon
 spec.loader.exec_module(addon)
 addon.register()
-assert hasattr(bpy.context.scene, 'vgs_settings')
+assert hasattr(bpy.context.window_manager, 'vgs_settings')
 addon.unregister()
 addon.register()
 

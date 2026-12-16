@@ -30,6 +30,13 @@ def exercise():
         print('RESULT',result,flush=True)
         return result
     addon.VGS_OT_grab.invoke=trace
+    modal_original=addon.VGS_OT_grab.modal
+    def modal(self,context,event):
+        result=modal_original(self,context,event)
+        if 'MOUSE' in event.type:
+            print('MODAL',event.type,event.value,event.mouse_region_x,event.mouse_region_y,result,flush=True)
+        return result
+    addon.VGS_OT_grab.modal=modal
     addon.register()
     bpy.context.window_manager.keyconfigs.update()
     window=bpy.context.window_manager.windows[0]

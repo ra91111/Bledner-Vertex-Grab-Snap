@@ -42,7 +42,7 @@ p.cancel(ctx)
 ctx.view_layer.update()
 assert before==channels(),(before,channels())
 assert not space.show_gizmo_object_translate
-assert all(k[1]['value']=='CLICK_DRAG' for k in addon.VGS_ToolBase.bl_keymap)
+assert all(k[1]['value']=='PRESS' for k in addon.VGS_ToolBase.bl_keymap)
 assert hasattr(ctx.window_manager,'vgs_timings')
 class Context:
     area=NS(type='VIEW_3D',header_text_set=lambda text:None,tag_redraw=lambda:None)
@@ -65,7 +65,7 @@ def tool():
 bpy.ops.mesh.primitive_cube_add(size=.1)
 ob=ctx.object
 ctx.view_layer.update()
-ctx.scene.vgs_settings.face_grab=False
+ctx.window_manager.vgs_settings.face_grab=False
 ctx.tool_settings.use_snap=False
 ctx.tool_settings.snap_elements={'VERTEX'}
 for locked in [True,False]:
