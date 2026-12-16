@@ -8,6 +8,13 @@ Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving select
 
 Click normally to select. Drag past Blender’s drag threshold to grab from the original press point. Timings are session-only. Tool options remain scene-specific.
 
+## Downloads
+
+- **Latest tested development build: 1.0.20** — [Download CI artifact](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978/artifacts/17034293112) (GitHub sign-in required; artifacts may expire). [View verified test run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
+- **Latest published release: 1.0.17** — [Download installable ZIP](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/download/v1.0.17/vertex_grab_snap-1.0.17.zip).
+
+Version 1.0.20 improves initial drag responsiveness by deferring mesh access, optimizing dense lookups and isolating session settings. See [CHANGELOG.md](CHANGELOG.md) for details.
+
 ## Features
 
 - Grab vertices, arbitrary edge positions and exact edge midpoints in Object Mode, mesh Edit Mode and the UV Editor.
@@ -20,11 +27,11 @@ Click normally to select. Drag past Blender’s drag threshold to grab from the 
 
 ## Compatibility
 
-Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Headless tests cover 4.5.0 and 5.3.0; interactive compatibility across that full range is not independently verified. Later versions are not certified.
+Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Version 1.0.20 passed automated packaging, headless regression and virtual-display toolbar click-and-drag tests in Blender 4.5.0 and 5.3.0. The suite includes dense scenes with 2,060,820 vertices, UV snapping, target filtering, cancellation, overlapping instances and nested selections. Intermediate versions and manual interaction on different hardware are not independently verified. Later versions are not certified.
 
 ## Installation
 
-1. Download the installable `vertex_grab_snap-1.0.19.zip` from the release assets (not GitHub's automatic source archive).
+1. Download an installable ZIP from Downloads above (not GitHub's automatic source archive). For the 1.0.20 CI build, extract the outer artifact and use the inner extension ZIP.
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
@@ -75,7 +82,7 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.19.zip
+blender --command extension validate vertex_grab_snap-1.0.20.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
