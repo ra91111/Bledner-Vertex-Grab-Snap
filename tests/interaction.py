@@ -76,8 +76,13 @@ for locked in [True,False]:
         assert tool().invoke(c,drag(x))=={'PASS_THROUGH'}
         assert not addon.ACTIVE
 ob.constraints.remove(constraint)
+mesh=bpy.data.meshes.new('Concave')
+mesh.from_pydata([(.05,.05,0),(.02,0,0),(-.05,.05,0),(-.05,-.05,0),(.05,-.05,0)],[],[(0,1,2,3,4)])
+ob.data=mesh
 bpy.ops.object.mode_set(mode='EDIT')
-bpy.ops.mesh.select_all(action='SELECT')
+bpy.ops.mesh.select_all(action='DESELECT')
+bm=addon.bmesh.from_edit_mesh(mesh)
+next(iter(bm.verts)).select_set(True)
 real=addon.bmesh
 calls=[]
 def track(mesh,**kw):
@@ -99,3 +104,90 @@ bpy.ops.object.mode_set(mode='OBJECT')
 addon.unregister()
 assert not hasattr(ctx.window_manager,'vgs_timings')
 print('INTERACTION PASS')
+
+addon.bmesh=real
+# Foreground and background share mesh data but remain independently movable.
+addon.register()
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete()
+bpy.ops.mesh.primitive_cube_add(size=.6,location=(0,0,-.5))
+back=ctx.object
+front=back.copy()
+ctx.collection.objects.link(front)
+front.location.z=.5
+front.select_set(False)
+ctx.view_layer.update()
+def direct():
+    p=env['probe']('VERTEX',(500,500))
+    p.direct=True
+    p.prepare_objects(ctx)
+    return p
+p=direct()
+assert len(p.objects)==1 and p.objects[0][0]==front
+assert abs(p.pick_object_face(ctx)[1].z-.8)<1e-5
+p.move(Vector((.13,0,0)))
+ctx.view_layer.update()
+assert back.location.x==0 and abs(front.location.x-.13)<1e-5
+assert back.select_get() and not front.select_get()
+p.move(Vector((0,0,0)))
+front.hide_set(True)
+ctx.view_layer.update()
+assert direct().objects[0][0]==back
+front.hide_set(False)
+front.hide_select=True
+ctx.view_layer.update()
+assert not direct().objects
+print('OVERLAPPING INSTANCES PASS')
+
+# A selected grandchild must follow its selected ancestor exactly once.
+front.hide_select=False
+front.select_set(True)
+mid=bpy.data.objects.new('Intermediate',None)
+ctx.collection.objects.link(mid)
+mid.parent=back
+front.parent=mid
+ctx.view_layer.update()
+p=env['probe']('GRID',(500,500))
+p.prepare_objects(ctx)
+assert len(p.objects)==1 and p.objects[0][0]==back
+world=front.matrix_world.translation.copy()
+delta=Vector((.1,.2,.3))
+p.move(delta)
+ctx.view_layer.update()
+assert (front.matrix_world.translation-world-delta).length<1e-5
+p.move(Vector((0,0,0)))
+ctx.view_layer.update()
+assert (front.matrix_world.translation-world).length<1e-6
+print('NESTED SELECTION PASS')
+
+# One grid, two faces, two UV tiles. Rejoin the shared edge and retest.
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=2,y_subdivisions=1,size=2)
+bpy.ops.object.mode_set(mode='EDIT')
+bpy.ops.mesh.select_all(action='SELECT')
+for sync in [False,True]:
+    ctx.tool_settings.use_uv_select_sync=sync
+    bm=real.from_edit_mesh(ctx.object.data)
+    layer=bm.loops.layers.uv.active
+    for gap in [1.,0.,.0001]:
+        for face in bm.faces:
+            for loop in face.loops:
+                x,y,_=loop.vert.co
+                loop[layer].uv=((x+1)*.5+(gap if face.calc_center_median().x>0 else 0),(y+1)*.5)
+        def snapshot():
+            return [l[layer].uv[:] for f in bm.faces for l in f.loops]
+        before=snapshot()
+        p=env['probe']('VERTEX',(256,256))
+        p.object_mode=False
+        p.direct=p.uv=True
+        p.uv_view_min=Vector((0,0))
+        p.uv_view_scale=Vector((1024,512))
+        p.screen=NS(areas=[])
+        p.sources,p.targets=addon.ScreenIndex(2),addon.ScreenIndex(2)
+        p.prepare_uv(ctx)
+        p.move(Vector((.125,-.125)))
+        assert sum(a!=b for a,b in zip(before,snapshot()))==(4 if gap else 8)
+        p.move(Vector((0,0)))
+        assert before==snapshot()
+bpy.ops.object.mode_set(mode='OBJECT')
+addon.unregister()
+print('UV SPLIT AND JOIN PASS')

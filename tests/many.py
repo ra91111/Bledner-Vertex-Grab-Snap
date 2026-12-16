@@ -157,6 +157,7 @@ for distance in (.9,.18):
     projection=Matrix(((1,0,0,-.5),(0,1,0,.4),(0,0,-1,distance-.02),(0,0,-1,distance)))
     for mode in ('VERTEX','EDGE'):
         p=probe(mode,(500-500/distance,500))
+        p.pick_radius=64
         p.projection=projection
         p.prepare_objects(ctx)
         assert addon.pick_source(p.sources,p.start_mouse,p.pick_radius)[1]=='Vertex'
@@ -173,7 +174,7 @@ for distance in (.9,.18):
             q=Vector((500+(wx-.5)*500/distance,500))
             stamp=perf_counter()
             p.prepare_object_targets(ctx,q)
-            hit=query(q,22)
+            hit=query(q,p.pick_radius)
             costs.append((perf_counter()-stamp)*1000)
             assert hit and abs(hit[1].x-wx)<.0003,(i,mode,hit,wx)
         print('TRAVERSE',distance,mode,'geometry reads',len(calls),'total/p95/max ms',*[round(x,2) for x in (sum(costs),sorted(costs)[76],max(costs))],flush=True)

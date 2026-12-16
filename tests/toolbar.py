@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run only in an isolated graphical Blender with --enable-event-simulate."""
+"""Run only in an isolated graphical Blender on an isolated Xvfb display."""
 import bpy
+import ctypes
+import os
+assert os.environ.get('VGS_XVFB')=='1', 'Run only under the isolated Xvfb test job'
+x11=ctypes.CDLL('libX11.so.6')
+xtest=ctypes.CDLL('libXtst.so.6')
+x11.XOpenDisplay.restype=ctypes.c_void_p
+display=ctypes.c_void_p(x11.XOpenDisplay(None))
+assert display.value
 import importlib.util
 import sys
 import traceback
@@ -16,6 +24,7 @@ def exercise():
     sys.modules[spec.name]=addon
     spec.loader.exec_module(addon)
     addon.register()
+    bpy.context.window_manager.keyconfigs.update()
     window=bpy.context.window_manager.windows[0]
     area=next(a for a in window.screen.areas if a.type=='VIEW_3D')
     region=next(r for r in area.regions if r.type=='WINDOW')
@@ -34,9 +43,14 @@ def exercise():
     x,y=region.x+region.width//2,region.y+region.height//2
     print('TEST REGION',region.width,region.height,x,y,corner,flush=True)
     def send(kind,value,dx=0):
-        window.event_simulate(type=kind,value=value,x=x+dx,y=y)
+        if kind=='MOUSEMOVE':
+            window.cursor_warp(x+dx,y)
+        else:
+            xtest.XTestFakeButtonEvent(display,1,int(value=='PRESS'),0)
+            x11.XFlush(display)
     send('MOUSEMOVE','NOTHING')
     yield
+    print('TOOL',bpy.context.workspace.tools.from_space_view3d_mode('OBJECT').idname,flush=True)
     send('LEFTMOUSE','PRESS')
     yield
     assert not addon.ACTIVE
@@ -49,10 +63,13 @@ def exercise():
     x,y=corner
     send('MOUSEMOVE','NOTHING')
     yield
+    print('TOOL',bpy.context.workspace.tools.from_space_view3d_mode('OBJECT').idname,flush=True)
     send('LEFTMOUSE','PRESS')
     yield
     assert not addon.ACTIVE
     send('MOUSEMOVE','NOTHING',24)
+    yield
+    send('MOUSEMOVE','NOTHING',32)
     yield
     print('DRAG',bool(addon.ACTIVE),ob.select_get(),flush=True)
     assert addon.ACTIVE, 'toolbar drag did not start'
@@ -70,7 +87,7 @@ steps=exercise()
 def tick():
     try:
         next(steps)
-        return .35
+        return .65
     except StopIteration:
         pass
     except Exception:

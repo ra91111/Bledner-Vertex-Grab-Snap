@@ -65,5 +65,5 @@ jobs:
           blender -b --factory-startup --python-exit-code 1 -P tests/interaction.py -- candidate
       - name: Test toolbar click and drag in a virtual display
         run: |
-          timeout 90s xvfb-run -a blender --factory-startup --enable-event-simulate -t 2 -noaudio -P tests/toolbar.py -- candidate 2>&1 | tee toolbar.log
+          VGS_XVFB=1 timeout 90s xvfb-run -a blender --factory-startup -t 2 -noaudio -P tests/toolbar.py -- candidate 2>&1 | tee toolbar.log
           grep -q '^TOOLBAR PASS' toolbar.log
