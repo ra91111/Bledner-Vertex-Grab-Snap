@@ -60,6 +60,7 @@ jobs:
           blender --command extension validate dist/*.zip
           unzip -q dist/*.zip -d candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/many.py -- candidate
+          blender -b --factory-startup --python-exit-code 1 -P tests/object_count.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/uv.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/filters.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/interaction.py -- candidate
