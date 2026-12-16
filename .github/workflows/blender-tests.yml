@@ -1,0 +1,57 @@
+name: Blender test builds
+on:
+  push:
+    branches: [main, 'dev/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          mkdir -p dist
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml","rb"))["version"])')
+          zip -X dist/vertex_grab_snap-$version.zip __init__.py blender_manifest.toml icons/grab_snap_108.dat LICENSE.txt README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ github.sha }}
+          path: dist/*.zip
+          retention-days: 7
+  blender:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['4.5.0', '5.3.0']
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: candidate-${{ github.sha }}
+          path: dist
+      - name: Fetch and verify Blender
+        run: |
+          archive="blender-$VERSION-linux-x64.tar.xz"
+          base="https://download.blender.org/release/Blender${VERSION%.*}"
+          curl -fsSL --retry 3 "$base/$archive" -o "$archive"
+          curl -fsSL --retry 3 "$base/blender-$VERSION.sha256" -o checksums
+          grep -F "$archive" checksums | sha256sum --check -
+          tar -xf "$archive"
+          echo "$PWD/blender-$VERSION-linux-x64" >> "$GITHUB_PATH"
+      - name: Validate and run headless drag tests
+        run: |
+          blender --command extension validate dist/*.zip
+          unzip -q dist/*.zip -d candidate
+          blender -b --factory-startup --python-exit-code 1 -P tests/drag.py -- candidate
