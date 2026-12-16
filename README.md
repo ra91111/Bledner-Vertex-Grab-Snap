@@ -10,6 +10,8 @@ Click normally to select. Drag past Blender’s drag threshold to grab from the 
 
 ## Downloads
 
+**Latest tested candidate: 1.0.21** — [Download CI artifact](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49879604227/artifacts/17037197719) (sign-in required; temporary artifact). Passed the expanded 20,000-object suite on Blender 4.5.0 and 5.3.0. Initial target lookup remains costly in crowded scenes.
+
 - **Latest stable release: 1.0.20** — [Download installable ZIP](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/download/v1.0.20/vertex_grab_snap-1.0.20.zip).
 - [Release notes](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/tag/v1.0.20) · [Verified Blender test run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
 
@@ -82,7 +84,7 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.20.zip
+blender --command extension validate vertex_grab_snap-1.0.21.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
