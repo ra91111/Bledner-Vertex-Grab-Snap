@@ -23,6 +23,13 @@ def exercise():
     addon=importlib.util.module_from_spec(spec)
     sys.modules[spec.name]=addon
     spec.loader.exec_module(addon)
+    invoke_original=addon.VGS_OT_grab.invoke
+    def trace(self,context,event):
+        print('INVOKE',event.type,event.value,event.mouse_region_x,event.mouse_region_y,event.mouse_prev_press_x,event.mouse_prev_press_y,flush=True)
+        result=invoke_original(self,context,event)
+        print('RESULT',result,flush=True)
+        return result
+    addon.VGS_OT_grab.invoke=trace
     addon.register()
     bpy.context.window_manager.keyconfigs.update()
     window=bpy.context.window_manager.windows[0]
@@ -36,6 +43,15 @@ def exercise():
         assert bpy.ops.wm.tool_set_by_id(name='vgs.object_grab')=={'FINISHED'}
         bpy.ops.object.select_all(action='DESELECT')
     yield
+    for km in bpy.context.window_manager.keyconfigs.user.keymaps:
+        for item in km.keymap_items:
+            if item.idname=='vgs.grab':
+                print('KEYMAP',km.name,item.type,item.value,item.active,flush=True)
+    for _ in range(2):
+        for state in (1,0):
+            xtest.XTestFakeKeyEvent(display,9,state,0)
+        x11.XFlush(display)
+        yield
     corners=[location_3d_to_region_2d(region,space.region_3d,v.co) for v in ob.data.vertices]
     point=max(corners,key=lambda v:v.x)
     x,y=region.x+round(point.x)-3,region.y+round(point.y)
@@ -67,6 +83,8 @@ def exercise():
     send('LEFTMOUSE','PRESS')
     yield
     assert not addon.ACTIVE
+    send('MOUSEMOVE','NOTHING',10)
+    yield
     send('MOUSEMOVE','NOTHING',24)
     yield
     send('MOUSEMOVE','NOTHING',32)
