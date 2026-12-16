@@ -1,14 +1,17 @@
-# Vertex Grab Snap 1.0.13 — First public release
+# Vertex Grab Snap 1.0.20
 
-A dedicated point-based Move tool for Blender, combining direct geometry grabbing with precision snapping in the 3D View and UV Editor.
+A dedicated point-based Move tool for precision snapping in the 3D View and UV Editor.
 
-- Grab vertices, edges and edge midpoints in Object Mode, Edit Mode and the UV Editor.
-- Grab selected object faces directly in Object Mode.
-- Use supported native snap settings and the normal Move gizmo without changing object origins.
-- Includes absolute grid, incremental and UV grid/pixel snapping, axis constraints and cancel/undo.
-- Optimized geometry indexing for dense scenes, without a fixed vertex-count limit.
-- Native-style toolbar icon, no extra shortcut required, no external add-on dependencies.
+## Changes
+- Defer mesh access until the drag threshold and optimize dense target lookups.
+- Isolate session settings and retain scene-specific tool options.
+- Includes the drag cancellation, UV direct grab and target filtering improvements from previous versions.
 
-This release prepares the 1.0.12 implementation for distribution; movement logic is unchanged. Minimum Blender 4.5.0; development target through 5.3. Static validation completed; interactive testing across all versions is still required.
+## Validation
+The source commit `800b8f3720566c1ccba9e459d2cca6bd29be622e` passed packaging, headless regression tests and virtual-display toolbar interaction tests in Blender 4.5.0 and 5.3.0. Dense-scene coverage includes 2,060,820 vertices.
 
-Install the attached `vertex_grab_snap-1.0.13.zip` via Install from Disk. GPL-3.0-or-later.
+[Verified GitHub Actions run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
+
+Initial dense target lookup can still cause a short pause. Manual testing on different hardware and intermediate Blender versions remains recommended.
+
+Minimum Blender version: 4.5.0. GPL-3.0-or-later.
