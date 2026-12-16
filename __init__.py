@@ -311,7 +311,8 @@ class VGS_Settings(PropertyGroup):
     timings: BoolProperty(name='Timings', description='Print drag timings in milliseconds to the system console', default=False)
     radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=64, min=4, max=64, subtype='PIXEL')
     face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
-    uv_midpoint: BoolProperty(name='UV Edge Centers', description='Also snap to edge centers when UV Edge snapping is enabled; useful in Blender versions without a native UV Edge Center option', default=True)
+    uv_edges: BoolProperty(name='UV Edges',description='Include visible UV edges as snap targets alongside the native UV settings',default=False)
+    uv_midpoint: BoolProperty(name='UV Midpoints',description='Include visible UV edge centers as snap targets alongside the native UV settings',default=False)
     floor_grid: BoolProperty(name='Floor Grid', description='In perspective, absolute Grid snaps the grabbed point to the XY floor; turn off to preserve the view plane', default=True)
 
 
@@ -319,9 +320,14 @@ def as_set(value):
     return {value} if isinstance(value, str) else set(value)
 
 
-def snap_modes(ts, uv):
+def snap_modes(ts, uv, settings):
     if uv:
-        return as_set(ts.snap_uv_element)
+        modes=set(as_set(ts.snap_uv_element))
+        if settings.uv_edges:
+            modes.add('EDGE')
+        if settings.uv_midpoint:
+            modes.add('EDGE_MIDPOINT')
+        return modes
     return as_set(ts.snap_elements_base if hasattr(ts, "snap_elements_base") else ts.snap_elements)
 
 
@@ -580,7 +586,7 @@ class VGS_OT_grab(Operator):
         self.bounds_table = None
         self.excluded = excluded
         self.defer_targets = False
-        if not self.need_targets:
+        if not self.need_targets or (not self.object_mode and not context.tool_settings.use_snap_nonedit):
             return
         if getattr(self,'magnet_off',False):
             self.defer_targets = True
@@ -594,7 +600,10 @@ class VGS_OT_grab(Operator):
         boxes = {}
         local = []
         rows = []
+        selectable=set(context.selectable_objects) if context.tool_settings.use_snap_selectable else None
         for ob in context.visible_objects:
+            if selectable is not None and ob not in selectable:
+                continue
             if ob.type!='MESH' or ob in self.excluded:
                 continue
             if self.object_mode:
@@ -766,11 +775,14 @@ class VGS_OT_grab(Operator):
         return result
 
     def prepare_edit(self, context):
-        dg = context.evaluated_depsgraph_get()
+        ts=context.tool_settings
         in_edit = set(context.objects_in_mode)
         for ob in edit_objects(context):
+            # Target filters must not remove any selected source geometry.
+            allowed = ts.use_snap_self if ob==context.active_object else ts.use_snap_edit
+            targets = self.need_targets and allowed
             bm = bmesh.from_edit_mesh(ob.data)
-            if self.need_targets:
+            if targets:
                 self.count_geometry(len(bm.verts))
             mat = ob.matrix_world.copy()
             inv = mat.to_3x3().inverted_safe()
@@ -778,9 +790,9 @@ class VGS_OT_grab(Operator):
             points = {}
             screens = {}
             for v in bm.verts:
-                if v.hide or (not v.select and not self.need_targets):
+                if v.hide or (not v.select and not targets):
                     continue
-                if not self.need_targets:
+                if not targets:
                     self.count_geometry(1)
                 w = mat @ v.co
                 s = self.project(w)
@@ -797,7 +809,7 @@ class VGS_OT_grab(Operator):
                 self.meshes.append((ob.data, bm, inv, saved))
             check_source_edges = len(saved)>1 and self.sources.nearest_point(
                 self.start_mouse,source_pick_radii(self.pick_radius)[0]) is None
-            if self.need_edges:
+            if targets and self.need_edges:
                 edges = bm.edges
             elif not check_source_edges:
                 edges = ()
@@ -812,7 +824,7 @@ class VGS_OT_grab(Operator):
                         self.add_edge(points[a], points[b], screens[a], screens[b], index=self.sources)
                     elif self.need_edges and not a.select and not b.select:
                         self.add_edge(points[a], points[b], screens[a], screens[b])
-            if self.need_faces or self.need_face_centers:
+            if targets and (self.need_faces or self.need_face_centers):
                 for f in bm.faces:
                     if not f.hide and all(v in points and not v.select for v in f.verts):
                         self.add_face([points[v] for v in f.verts])
@@ -1088,7 +1100,7 @@ class VGS_OT_grab(Operator):
         p = raw
         kind = 'Free'
         radius = self.settings.radius
-        elements = snap_modes(self.ts, self.uv)
+        elements = snap_modes(self.ts,self.uv,self.settings)
         if snapping_enabled(self.ts,self.uv,event.ctrl):
             if self.defer_targets or self.object_target_candidates or self.dense_targets:
                 self.prepare_object_targets(bpy.context,mouse)
@@ -1097,7 +1109,7 @@ class VGS_OT_grab(Operator):
                 hit = self.targets.nearest_point(mouse,radius)
                 if hit:
                     candidates.append((hit[0],0,hit[1],'Vertex'))
-            midpoint_enabled = 'EDGE_MIDPOINT' in elements or (self.uv and self.settings.uv_midpoint and 'EDGE' in elements)
+            midpoint_enabled = 'EDGE_MIDPOINT' in elements
             if midpoint_enabled:
                 hit = self.targets.nearest_edge(mouse, radius if 'EDGE' not in elements else min(radius, 12), True)
                 if hit:
@@ -1223,7 +1235,7 @@ class VGS_OT_grab(Operator):
         self.ts = context.tool_settings
         self.space = context.space_data
         self.screen = context.screen
-        self.elements = snap_modes(self.ts,self.uv)
+        self.elements = snap_modes(self.ts,self.uv,self.settings)
         self.need_faces = not self.uv and 'FACE' in self.elements
         self.need_face_centers = not self.uv and 'FACE_MIDPOINT' in self.elements
         self.need_points = 'VERTEX' in self.elements
@@ -1307,7 +1319,7 @@ class VGS_OT_grab(Operator):
             self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel')
             self.area.tag_redraw()
             if self.settings.timings:
-                print(f'[VGS] 1.0.17 direct={self.direct} {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
+                print(f'[VGS] 1.0.18 direct={self.direct} {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
             return {'RUNNING_MODAL'}
         except Exception as exc:
             self.cleanup()
@@ -1367,7 +1379,8 @@ def draw_settings(context, layout, tool):
         if not context.space_data.show_gizmo:
             layout.prop(context.space_data, 'show_gizmo', text='Show Gizmos', toggle=True)
     else:
-        layout.prop(s,'uv_midpoint',text='Edge Centers')
+        layout.prop(s,'uv_edges',text='UV Edges',toggle=True)
+        layout.prop(s,'uv_midpoint',text='UV Midpoints',toggle=True)
     layout.prop(s,'radius',text='Pick Radius')
     layout.prop(s,'timings')
 

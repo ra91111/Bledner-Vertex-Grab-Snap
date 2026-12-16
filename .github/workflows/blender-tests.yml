@@ -61,3 +61,4 @@ jobs:
           unzip -q dist/*.zip -d candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/many.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/uv.py -- candidate
+          blender -b --factory-startup --python-exit-code 1 -P tests/filters.py -- candidate

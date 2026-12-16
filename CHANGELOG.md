@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.18 — Target filters and UV snapping controls
+- Respect Only Selectable for external targets and Blender's three mesh Edit Mode target filters.
+- Expose independent UV Edges and UV Midpoints target switches, off by default. Source grabbing is unchanged.
+- Test multi-object eligibility, selection preservation, cancellation and Ctrl inversion using simulated events in Blender 4.5 and 5.3.
+
 ## 1.0.17 — UV Direct Grab fix
 - Keep the edit BMesh alive from picking a UV face through island traversal and movement.
 - Test repeated Object/Edit Mode switches with UV selection sync on and off.

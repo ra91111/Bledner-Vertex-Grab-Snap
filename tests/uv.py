@@ -171,3 +171,55 @@ for cancel in (True,False):
 bpy.ops.object.editmode_toggle()
 addon.unregister()
 print('UV EVENTS PASS')
+
+# Exercise user-facing target switches through invoke instead of forcing need_edges.
+addon.register()
+bpy.ops.object.select_all(action='DESELECT')
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=2,y_subdivisions=1,size=2)
+bpy.ops.object.mode_set(mode='EDIT')
+bpy.ops.mesh.select_all(action='SELECT')
+ts.use_uv_select_sync=False
+ts.snap_uv_element={'VERTEX'}
+ts.use_snap_uv=True
+settings=ctx.scene.vgs_settings
+settings.direct_grab=True
+assert not settings.uv_edges and not settings.uv_midpoint
+def layout():
+    mesh=addon.bmesh.from_edit_mesh(ctx.object.data)
+    uv=mesh.loops.layers.uv.active
+    for face in mesh.faces:
+        left=face.calc_center_median().x<0
+        for corner in face.loops:
+            x=(128 if corner.vert.co.x<0 else 256) if left else (768 if corner.vert.co.x==0 else 960)
+            y=(400 if corner.vert.co.y<0 else 600) if left else (144 if corner.vert.co.y<0 else 656)
+            corner[uv].uv=(x/1024,y/1024)
+def snapshot():
+    mesh=addon.bmesh.from_edit_mesh(ctx.object.data)
+    uv=mesh.loops.layers.uv.active
+    return [(l[uv].uv[:],l.uv_select_vert if hasattr(l,'uv_select_vert') else l[uv].select) for f in mesh.faces for l in f.loops]
+layout()
+before=snapshot()
+for edges,centers,kind in [(False,False,'Free'),(True,False,'Edge'),(False,True,'Midpoint'),(True,True,'Midpoint')]:
+    settings.uv_edges=edges
+    settings.uv_midpoint=centers
+    for abort in ('RIGHTMOUSE','ESC','WINDOW_DEACTIVATE'):
+        tool=env['Probe']()
+        tool.release_confirm=True
+        tool.report=lambda level,message:print(level,message)
+        assert tool.invoke(test_context,event('LEFTMOUSE','PRESS',128))=={'RUNNING_MODAL'}
+        assert tool.modal(test_context,event('MOUSEMOVE','NOTHING',773))=={'RUNNING_MODAL'}
+        assert tool.kind==kind,(edges,centers,tool.kind)
+        assert abs(tool.current.x*1024-(773 if kind=='Free' else 768))<.001
+        assert snapshot()!=before
+        ctrl=event('LEFT_CTRL','PRESS',773)
+        ctrl.ctrl=True
+        tool.modal(test_context,ctrl)
+        assert tool.kind=='Free'
+        tool.modal(test_context,event('LEFT_CTRL','RELEASE',773))
+        assert tool.kind==kind
+        assert tool.modal(test_context,event(abort,'PRESS',773))=={'CANCELLED'}
+        assert not addon.ACTIVE and before==snapshot()
+        assert ts.snap_uv_element=={'VERTEX'} and ts.use_snap_uv
+bpy.ops.object.mode_set(mode='OBJECT')
+addon.unregister()
+print('UV TARGET AND CANCEL PASS')
