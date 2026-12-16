@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.20 — Dense mesh drag responsiveness
+- Defer mesh access until the drag threshold, optimize dense lookups and isolate session settings.
+- GitHub Actions passed on Blender 4.5.0 and 5.3.0, including packaging, headless drag, UV, filters, interaction and virtual-display toolbar tests.
+- Dense-scene regression covers 2,060,820 vertices. Interactive performance on user hardware may differ.
+
 ## 1.0.19 — Drag handling and cancellation
 - Start toolbar grabs at Blender's drag threshold using the original press point. Defer external target scans until needed.
 - Pass blocked toolbar drags through. Translate location channels in parent space to preserve rotation and signed scale on cancel.
