@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.17 — UV Direct Grab fix
+- Keep the edit BMesh alive from picking a UV face through island traversal and movement.
+- Test repeated Object/Edit Mode switches with UV selection sync on and off.
+- Include the version and Direct Grab state in the optional press timing output.
+
 ## 1.0.16 — Direct Grab and UV performance
 - Default the shared pick radius to 64 pixels and retain explicit scene overrides.
 - Add optional Direct Grab for Object Mode and UV islands in Edit Mode. Keep the 3D Edit Mode tool selection-based.

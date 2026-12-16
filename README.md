@@ -22,7 +22,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 
 ## Installation
 
-1. Download the installable `vertex_grab_snap-1.0.16.zip` from the release assets (not GitHub's automatic source archive).
+1. Download the installable `vertex_grab_snap-1.0.17.zip` from the release assets (not GitHub's automatic source archive).
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
@@ -72,7 +72,7 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.16.zip
+blender --command extension validate vertex_grab_snap-1.0.17.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.

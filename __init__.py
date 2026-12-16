@@ -899,7 +899,7 @@ class VGS_OT_grab(Operator):
                 cross=((ay>0)!=(ay[nxt]>0)) & (ax-ay*dx/np.where(dy!=0,dy,1)>0)
                 inside=np.flatnonzero(np.bitwise_xor.reduceat(cross,starts))
                 if len(inside):
-                    seed=(ob,faces[inside[0]])
+                    seed=(ob,bm,layer,faces[inside[0]])
                     self.direct_inside=True
                     return True
                 t=np.clip(-(ax*dx+ay*dy)/np.maximum(dx*dx+dy*dy,1.e-20),0,1)
@@ -907,7 +907,7 @@ class VGS_OT_grab(Operator):
                 i=int(ds.argmin())
                 if ds[i]<=best:
                     best=ds[i]
-                    seed=(ob,faces[np.searchsorted(starts,i,side='right')-1])
+                    seed=(ob,bm,layer,faces[np.searchsorted(starts,i,side='right')-1])
                 return False
             for face in bm.faces:
                 if face.hide or (not sync and not face.select):
@@ -925,8 +925,7 @@ class VGS_OT_grab(Operator):
                 return seed
         return seed
 
-    def uv_island(self,ob,face,sync):
-        layer=bmesh.from_edit_mesh(ob.data).loops.layers.uv.active
+    def uv_island(self,layer,face,sync):
         island={face}
         todo=[face]
         while todo:
@@ -954,11 +953,16 @@ class VGS_OT_grab(Operator):
             seed=self.uv_seed(context,sync)
             if seed is None:
                 return
-            owner,first=seed
-            island=self.uv_island(owner,first,sync)
+            # A BMFace alone does not keep its Python BMesh wrapper alive.
+            # Reuse the seed owner until saved loops are retained by self.uvs.
+            owner,owner_bm,owner_layer,first=seed
+            island=self.uv_island(owner_layer,first,sync)
         for ob in edit_objects(context):
-            bm=bmesh.from_edit_mesh(ob.data)
-            layer=bm.loops.layers.uv.active
+            if direct and ob==owner:
+                bm,layer=owner_bm,owner_layer
+            else:
+                bm=bmesh.from_edit_mesh(ob.data)
+                layer=bm.loops.layers.uv.active
             if layer is None:
                 continue
             saved=[]
@@ -1303,7 +1307,7 @@ class VGS_OT_grab(Operator):
             self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel')
             self.area.tag_redraw()
             if self.settings.timings:
-                print(f'[VGS] {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
+                print(f'[VGS] 1.0.17 direct={self.direct} {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
             return {'RUNNING_MODAL'}
         except Exception as exc:
             self.cleanup()

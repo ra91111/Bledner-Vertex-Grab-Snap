@@ -115,3 +115,59 @@ assert not p.uvs
 bpy.ops.object.mode_set(mode='OBJECT')
 addon.unregister()
 print('DIRECT PASS')
+
+# Regression: do not call from_edit_mesh in this test. Keeping a BMesh wrapper
+# in the test itself masked dangling faces during the 1.0.16 island query.
+addon.register()
+bpy.ops.object.select_all(action='DESELECT')
+bpy.ops.mesh.primitive_cube_add()
+ctx.scene.vgs_settings.direct_grab=True
+for sync in (False,True,False):
+    bpy.ops.object.editmode_toggle()
+    bpy.ops.mesh.select_all(action='SELECT')
+    ctx.tool_settings.use_uv_select_sync=sync
+    for xy in ((400,400),(402,402)):
+        p=make('VERTEX',xy)
+        p.direct=True
+        p.prepare_uv(ctx)
+        assert p.uvs and p.uvs[0][1].is_valid
+        p.move(Vector((.1,.1)))
+        p.move(Vector((0,0)))
+        assert all((l[uv_layer].uv-pos).length<1e-6 for _,_,uv_layer,items in p.uvs for l,pos in items)
+        del p
+    bpy.ops.object.editmode_toggle()
+addon.unregister()
+print('UV MODE SWITCH PASS')
+# Exercise the real invoke/modal methods with synthetic pixel coordinates.
+addon.register()
+ctx.scene.vgs_settings.direct_grab=True
+bpy.ops.object.editmode_toggle()
+bpy.ops.mesh.select_all(action='SELECT')
+class UVContext:
+    area=SimpleNamespace(type='IMAGE_EDITOR',ui_type='UV',header_text_set=lambda text:None,tag_redraw=lambda:None)
+    region=SimpleNamespace(type='WINDOW',width=1024,height=1024,x=0,y=0,
+                           view2d=SimpleNamespace(region_to_view=lambda x,y:(x/1024,y/1024)))
+    window_manager=SimpleNamespace(modal_handler_add=lambda op:None)
+    space_data=SimpleNamespace(image=None)
+    def __getattr__(self,key):
+        return getattr(ctx,key)
+def event(kind,value,x):
+    return SimpleNamespace(type=kind,value=value,mouse_x=x,mouse_y=400,
+                           mouse_region_x=x,mouse_region_y=400,ctrl=False)
+test_context=UVContext()
+ctx.tool_settings.use_snap_uv=False
+for cancel in (True,False):
+    tool=env['Probe']()
+    tool.release_confirm=True
+    tool.report=lambda level,message:print(level,message)
+    assert tool.invoke(test_context,event('LEFTMOUSE','PRESS',400))=={'RUNNING_MODAL'}
+    assert tool.modal(test_context,event('MOUSEMOVE','NOTHING',464))=={'RUNNING_MODAL'}
+    assert abs(tool.current.x-tool.base.x-.0625)<1.e-6
+    if cancel:
+        assert tool.modal(test_context,event('ESC','PRESS',464))=={'CANCELLED'}
+    else:
+        assert tool.modal(test_context,event('LEFTMOUSE','RELEASE',464))=={'FINISHED'}
+    assert not addon.ACTIVE
+bpy.ops.object.editmode_toggle()
+addon.unregister()
+print('UV EVENTS PASS')
