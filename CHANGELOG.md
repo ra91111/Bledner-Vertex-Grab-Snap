@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.14 — Grab latency
+- Index Object Mode targets as the pointer approaches them. Dense meshes use a local search window for vertex and edge snapping.
+- Use evaluated mesh ray casts for Object Mode face targets and skip unnecessary Edit Mode edge scans.
+- Enable Timings in tool settings to print grab preparation, target lookup and movement costs to the system console.
+- First contact with dense targets can still pause. Headless checks cover Blender 4.5.0 and 5.3.0 and exclude viewport redraw time.
+
 ## 1.0.13 — Public release preparation
 - Converted to extension-only metadata; removed legacy `bl_info`.
 - Added public documentation, license identification, and reproducible toolbar icon source to the repository.

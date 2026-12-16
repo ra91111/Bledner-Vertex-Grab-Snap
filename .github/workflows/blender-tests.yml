@@ -60,18 +60,3 @@ jobs:
           blender --command extension validate dist/*.zip
           unzip -q dist/*.zip -d candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/drag.py -- candidate
-  retire-tested-branch:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ra91111/Bledner-Vertex-Grab-Snap'
-    needs: blender
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Retire only the unchanged initial test branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ref="repos/$GITHUB_REPOSITORY/git/ref/heads/dev/grab-latency"
-          actual=$(gh api "$ref" --jq .object.sha)
-          test "$actual" = "3941f9eb73c8306fb91fc272a68b0d69fb0b9fab"
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/dev/grab-latency"
