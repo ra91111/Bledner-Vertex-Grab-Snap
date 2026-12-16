@@ -94,6 +94,11 @@ for mode in ('VERTEX','EDGE','GRID','FACE'):
         p.move(Vector((0,0,0)))
         ctx.view_layer.update()
     print(mode,'press / through first write / target entry ms',*[round(median(x),3) for x in zip(*runs)])
+    if modern and mode in ('VERTEX','EDGE'):
+        far = Vector((850,500))
+        p.prepare_object_targets(ctx,far)
+        nearest = p.targets.nearest_point if mode=='VERTEX' else p.targets.nearest_edge
+        assert (nearest(far,22)[1]-Vector((.7,0,0))).length<.002
 # Sparse Edit Mode selection and cancel.
 bpy.ops.object.mode_set(mode='EDIT')
 bpy.ops.mesh.select_all(action='DESELECT')
@@ -109,6 +114,32 @@ p.move(Vector((.1,0,0)))
 assert abs((v.co-original).length-.1)<1e-5
 p.move(Vector((0,0,0)))
 assert (v.co-original).length<1e-6
+bpy.ops.object.mode_set(mode='OBJECT')
+# UV selection, movement and restoration on one quad.
+quad = grid(1,0)
+bpy.ops.object.mode_set(mode='EDIT')
+bpy.ops.mesh.select_all(action='SELECT')
+ctx.tool_settings.use_uv_select_sync=True
+bm=addon.bmesh.from_edit_mesh(quad.data)
+layer=bm.loops.layers.uv.verify()
+for f in bm.faces:
+    for loop in f.loops:
+        if hasattr(loop,'uv_select_vert'):
+            loop.uv_select_vert=True
+p=probe('GRID',(0,0))
+p.uv=True
+p.object_mode=False
+p.screen=SimpleNamespace(areas=[])
+p.sources=addon.ScreenIndex(2)
+p.uv_view_min=Vector((0,0))
+p.uv_view_scale=Vector((500,500))
+p.prepare_uv(ctx)
+assert len(p.uvs)==1 and len(p.uvs[0][-1])==4
+loop,start = p.uvs[0][-1][0]
+p.move(Vector((.25,0)))
+assert abs(loop[layer].uv.x-start.x-.25)<1e-6
+p.move(Vector((0,0)))
+assert (loop[layer].uv-start).length<1e-6
 bpy.ops.object.mode_set(mode='OBJECT')
 addon.unregister()
 print('PASS')

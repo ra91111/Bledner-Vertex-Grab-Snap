@@ -1,8 +1,6 @@
 name: Blender test builds
 on:
   push:
-    branches: [main, 'dev/**']
-  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
@@ -18,7 +16,7 @@ jobs:
           mkdir -p dist
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml","rb"))["version"])')
           zip -X dist/vertex_grab_snap-$version.zip __init__.py blender_manifest.toml icons/grab_snap_108.dat LICENSE.txt README.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: candidate-${{ github.sha }}
           path: dist/*.zip
@@ -37,17 +35,24 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v7
         with:
           name: candidate-${{ github.sha }}
           path: dist
       - name: Fetch and verify Blender
         run: |
           archive="blender-$VERSION-linux-x64.tar.xz"
-          base="https://download.blender.org/release/Blender${VERSION%.*}"
-          curl -fsSL --retry 3 "$base/$archive" -o "$archive"
-          curl -fsSL --retry 3 "$base/blender-$VERSION.sha256" -o checksums
-          grep -F "$archive" checksums | sha256sum --check -
+          case "$VERSION" in
+            4.5.0) digest=1188b95cc12321c770b631939f7c25a096910b6f884a990bf9c0f62d52b38aec ;;
+            5.3.0) digest=dacb8264197a3f7fda6001285a5a506fc97ee943881261c2c3bd63c882f22e05 ;;
+            *) exit 1 ;;
+          esac
+          for base in https://download.blender.org/release https://mirrors.dotsrc.org/blender/release https://mirrors.ocf.berkeley.edu/blender/release https://ftp.halifax.rwth-aachen.de/blender/release; do
+            if curl -fSL --max-time 180 --retry 1 "$base/Blender${VERSION%.*}/$archive" -o "$archive" && echo "$digest  $archive" | sha256sum --check -; then
+              break
+            fi
+          done
+          echo "$digest  $archive" | sha256sum --check -
           tar -xf "$archive"
           echo "$PWD/blender-$VERSION-linux-x64" >> "$GITHUB_PATH"
       - name: Validate and run headless drag tests
@@ -55,3 +60,18 @@ jobs:
           blender --command extension validate dist/*.zip
           unzip -q dist/*.zip -d candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/drag.py -- candidate
+  retire-tested-branch:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ra91111/Bledner-Vertex-Grab-Snap'
+    needs: blender
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Retire only the unchanged initial test branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ref="repos/$GITHUB_REPOSITORY/git/ref/heads/dev/grab-latency"
+          actual=$(gh api "$ref" --jq .object.sha)
+          test "$actual" = "3941f9eb73c8306fb91fc272a68b0d69fb0b9fab"
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/dev/grab-latency"

@@ -150,6 +150,7 @@ class EdgeBlocks:
 
 class ScreenIndex:
     def __init__(self, dimensions=3):
+        self.local_index = None
         self.points = PointBlocks()
         self.dimensions = dimensions
         self.edges = EdgeBlocks()
@@ -163,10 +164,20 @@ class ScreenIndex:
             self.edges.add(sa,sb,a,b,wa,wb)
 
     def nearest_point(self,p,radius):
-        return self.points.nearest(p,radius,self.dimensions)
+        hit = self.points.nearest(p,radius,self.dimensions)
+        if self.local_index is not None:
+            other = self.local_index.nearest_point(p,radius)
+            if other is not None and (hit is None or other[0]<hit[0]):
+                return other
+        return hit
 
     def nearest_edge(self,p,radius,midpoint=False):
-        return self.edges.nearest(p,radius,self.dimensions,midpoint)
+        hit = self.edges.nearest(p,radius,self.dimensions,midpoint)
+        if self.local_index is not None:
+            other = self.local_index.nearest_edge(p,radius,midpoint)
+            if other is not None and (hit is None or other[0]<hit[0]):
+                return other
+        return hit
 
 
 def source_pick_radii(radius):
@@ -192,6 +203,7 @@ def pick_source(index, mouse, radius):
 
 
 class VGS_Settings(PropertyGroup):
+    timings: BoolProperty(name='Timings', description='Print drag timings in milliseconds to the system console', default=False)
     radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=22, min=4, max=64, subtype='PIXEL')
     face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
     uv_midpoint: BoolProperty(name='UV Edge Centers', description='Also snap to edge centers when UV Edge snapping is enabled; useful in Blender versions without a native UV Edge Center option', default=True)
@@ -295,12 +307,12 @@ class VGS_OT_grab(Operator):
             return
         if self.need_face_centers:
             self.add_point(self.face_centers, sum(points, Vector((0,0,0))) / len(points))
-        if self.need_faces:
+        if self.need_faces and not self.object_mode:
             start = len(self.face_vertices)
             self.face_vertices.extend(points)
             self.face_polygons.append(tuple(range(start, start+len(points))))
 
-    def object_geometry(self, ob, depsgraph, index, edges, points=True):
+    def object_geometry(self, ob, depsgraph, index, edges, points=True, window=None):
         ev = ob.evaluated_get(depsgraph)
         mesh = ev.data
         if not isinstance(mesh, bpy.types.Mesh):
@@ -312,7 +324,7 @@ class VGS_OT_grab(Operator):
         source = index is self.sources
         need_p = points and (source or self.need_points)
         need_e = edges and (source or self.need_edges)
-        need_f = not source and (self.need_faces or self.need_face_centers)
+        need_f = not source and ((self.need_faces and not self.object_mode) or self.need_face_centers)
         mat = np.asarray(ev.matrix_world,dtype=np.float64)
         proj = np.asarray(self.projection,dtype=np.float64)
         combined = proj @ mat
@@ -320,6 +332,42 @@ class VGS_OT_grab(Operator):
         # the Python RNA accessor for every vertex.
         local = np.empty((n,3),dtype=np.float32)
         mesh.vertices.foreach_get('co',local.ravel())
+        if (source and n >= 1024) or window is not None:
+            # Reject points outside the pick square before allocating world/screen rows.
+            x,y = self.start_mouse if window is None else window
+            r = self.pick_radius + (32 if window is not None else 0)
+            sx,sy = self.region.width*.5,self.region.height*.5
+            def component(i):
+                return np.einsum('ij,j->i',local,combined[i,:3]) + combined[i,3]
+            w = component(3)
+            u = component(0)
+            v = component(1)
+            code = (u < ((x-r-.001)/sx-1)*w).astype(np.uint8)
+            code |= (u > ((x+r+.001)/sx-1)*w).astype(np.uint8) << 1
+            code |= (v < ((y-r-.001)/sy-1)*w).astype(np.uint8) << 2
+            code |= (v > ((y+r+.001)/sy-1)*w).astype(np.uint8) << 3
+            if need_p:
+                ids = np.flatnonzero((code == 0) & (w > 1e-8))
+                if len(ids):
+                    pts = local[ids]
+                    screen = np.column_stack(((u[ids]/w[ids]+1)*sx,(v[ids]/w[ids]+1)*sy))
+                    index.points.add_rows(np.column_stack((screen,pts @ mat[:3,:3].T+mat[:3,3],
+                        (pts @ combined[2,:3]+combined[2,3])/w[ids])))
+            if need_e and len(mesh.edges):
+                pairs = np.empty((len(mesh.edges),2),dtype=np.int32)
+                mesh.edges.foreach_get('vertices',pairs.ravel())
+                # Long edges crossing the square survive even with both endpoints outside.
+                for start in range(0,len(pairs),PROJECTION_CHUNK):
+                    a,b = pairs[start:start+PROJECTION_CHUNK].T
+                    keep = (code[a] & code[b]) == 0
+                    a,b = a[keep],b[keep]
+                    front = (w[a]>1e-8) & (w[b]>1e-8)
+                    a,b = a[front],b[front]
+                    if len(a):
+                        index.edges.add_rows(np.column_stack(((u[a]/w[a]+1)*sx,(v[a]/w[a]+1)*sy,
+                            (u[b]/w[b]+1)*sx,(v[b]/w[b]+1)*sy,local[a] @ mat[:3,:3].T+mat[:3,3],
+                            local[b] @ mat[:3,:3].T+mat[:3,3],w[a],w[b])))
+            return
         world_all = np.empty((n,3),dtype=np.float64) if need_e or need_f else None
         screen_all = np.empty((n,2),dtype=np.float64) if need_e else None
         weight_all = np.empty(n,dtype=np.float64) if need_e else None
@@ -389,7 +437,8 @@ class VGS_OT_grab(Operator):
                 self.objects.append((ob, ob.matrix_world.copy()))
         dg = context.evaluated_depsgraph_get()
         visible = [ob for ob in context.visible_objects if ob.type=='MESH']
-        sources = [ob for ob in visible if ob in selected]
+        sources = [ob for ob in visible if ob in selected and
+                   self.in_bounds(self.screen_bounds(ob.evaluated_get(dg)),self.start_mouse)]
         # Vertex is the first-priority source. Only inspect edges if no close vertex won.
         for ob in sources:
             self.object_geometry(ob,dg,self.sources,False)
@@ -398,6 +447,8 @@ class VGS_OT_grab(Operator):
                 self.object_geometry(ob,dg,self.sources,True,points=False)
         # Delay unrelated meshes until a valid grab is confirmed.
         self.object_target_candidates = []
+        self.dense_targets = []
+        self.window_center = None
         if self.need_targets:
             for ob in visible:
                 if ob in selected:
@@ -406,7 +457,7 @@ class VGS_OT_grab(Operator):
                 while parent and parent not in selected:
                     parent=parent.parent
                 if parent is None:
-                    self.object_target_candidates.append(ob)
+                    self.object_target_candidates.append((self.screen_bounds(ob.evaluated_get(dg)),ob))
 
     def pick_object_face(self, context):
         # The scene ray cast uses Blender's evaluated geometry acceleration.
@@ -426,11 +477,77 @@ class VGS_OT_grab(Operator):
             return None
         return (0.0, location.copy(), depth)
 
-    def prepare_object_targets(self,context):
-        dg=context.evaluated_depsgraph_get()
-        for ob in self.object_target_candidates:
-            self.object_geometry(ob,dg,self.targets,True)
-        self.object_target_candidates=[]
+    def screen_bounds(self, ev):
+        corners = ev.bound_box
+        if not corners or all(tuple(c)==(-1,-1,-1) for c in corners):
+            return None
+        transform = self.projection @ ev.matrix_world
+        clips = [transform @ Vector(c).to_4d() for c in corners]
+        if any(c.w <= 1e-7 for c in clips):
+            return None
+        xs = [(c.x/c.w+1)*self.region.width*.5 for c in clips]
+        ys = [(c.y/c.w+1)*self.region.height*.5 for c in clips]
+        return min(xs),max(xs),min(ys),max(ys)
+
+    def in_bounds(self, bounds, mouse):
+        if bounds is None:
+            return True
+        x,y = mouse
+        r = self.pick_radius+2
+        return bounds[0]-r <= x <= bounds[1]+r and bounds[2]-r <= y <= bounds[3]+r
+
+    def prepare_object_targets(self,context,mouse):
+        # Only index a target once per drag, on first proximity (including release).
+        pending = []
+        dg = None
+        for bounds,ob in self.object_target_candidates:
+            if not self.in_bounds(bounds,mouse):
+                pending.append((bounds,ob))
+                continue
+            if dg is None:
+                dg=context.evaluated_depsgraph_get()
+            if self.need_faces:
+                self.ray_targets.append((bounds,ob))
+            if self.need_points or self.need_edges or self.need_face_centers:
+                if not self.need_face_centers and len(ob.evaluated_get(dg).data.vertices)>=32768:
+                    self.dense_targets.append((bounds,ob))
+                    self.window_center = None
+                else:
+                    self.object_geometry(ob,dg,self.targets,True)
+            self.loaded += 1
+        self.object_target_candidates=pending
+        # The local pick square covers the query radius plus 32 px of travel.
+        if self.dense_targets and (self.window_center is None or
+                (mouse-self.window_center).length_squared > 32**2):
+            self.targets.local_index = ScreenIndex()
+            self.window_center = mouse.copy()
+            for bounds,ob in self.dense_targets:
+                if bounds is not None:
+                    left,right,bottom,top = bounds
+                    if not self.in_bounds((left-32,right+32,bottom-32,top+32),mouse):
+                        continue
+                if dg is None:
+                    dg = context.evaluated_depsgraph_get()
+                self.object_geometry(ob,dg,self.targets.local_index,True,window=mouse)
+
+    def object_face_hit(self,mouse):
+        origin,direction = self.ray(mouse)
+        result = None
+        best = math.inf
+        dg = bpy.context.evaluated_depsgraph_get()
+        for bounds,ob in self.ray_targets:
+            if not self.in_bounds(bounds,mouse):
+                continue
+            ev = ob.evaluated_get(dg)
+            mat = ev.matrix_world.copy()
+            inv = mat.inverted_safe()
+            ok,loc,_,_ = ev.ray_cast(inv @ origin,inv.to_3x3() @ direction)
+            if ok:
+                pos = mat @ loc
+                dist = (pos-origin).length_squared
+                if dist < best:
+                    best,result = dist,pos
+        return result
 
     def prepare_edit(self, context):
         dg = context.evaluated_depsgraph_get()
@@ -462,10 +579,20 @@ class VGS_OT_grab(Operator):
                     self.add_point(self.targets, w, s)
             if saved:
                 self.meshes.append((ob.data, bm, inv, saved))
-            for e in bm.edges:
+            check_source_edges = len(saved)>1 and self.sources.nearest_point(
+                self.start_mouse,source_pick_radii(self.pick_radius)[0]) is None
+            if self.need_edges:
+                edges = bm.edges
+            elif not check_source_edges:
+                edges = ()
+            elif len(saved)*8 < len(bm.verts):
+                edges = (e for vert,_ in saved for e in vert.link_edges if e.verts[0]==vert)
+            else:
+                edges = bm.edges
+            for e in edges:
                 a,b = e.verts
                 if not e.hide and a in points and b in points:
-                    if a.select and b.select:
+                    if check_source_edges and a.select and b.select:
                         self.add_edge(points[a], points[b], screens[a], screens[b], index=self.sources)
                     elif self.need_edges and not a.select and not b.select:
                         self.add_edge(points[a], points[b], screens[a], screens[b])
@@ -628,6 +755,8 @@ class VGS_OT_grab(Operator):
         radius = self.settings.radius
         elements = snap_modes(self.ts, self.uv)
         if snapping_enabled(self.ts,self.uv,event.ctrl):
+            if self.object_target_candidates or self.dense_targets:
+                self.prepare_object_targets(bpy.context,mouse)
             candidates = []
             if 'VERTEX' in elements:
                 hit = self.targets.nearest_point(mouse,radius)
@@ -649,6 +778,10 @@ class VGS_OT_grab(Operator):
             if candidates:
                 # A midpoint or vertex near the pointer wins over its containing edge.
                 _,_,p,kind=min(candidates,key=lambda x:(x[1],x[0]))
+            elif 'FACE' in elements and self.ray_targets:
+                face_hit = self.object_face_hit(mouse)
+                if face_hit is not None:
+                    p,kind=face_hit,'Face'
             elif 'FACE' in elements and self.face_tree is not None:
                 origin,direction=self.ray(mouse)
                 hit=self.face_tree.ray_cast(origin,direction)
@@ -664,7 +797,12 @@ class VGS_OT_grab(Operator):
         self.current = self.base+delta
         self.kind = kind
         if (self.current-self.last_applied).length_squared > 1e-18:
+            before_move = perf_counter()
             self.move(delta)
+            elapsed = perf_counter()-stamp
+            if self.settings.timings and (self.first_move or elapsed>.016):
+                print(f'[VGS] first={self.first_move} target={(before_move-stamp)*1000:.2f} ms apply={(elapsed+stamp-before_move)*1000:.2f} ms loaded={self.loaded}')
+            self.first_move = False
             self.last_applied = self.current.copy()
             if self.heavy_drag:
                 # Leave room for Blender redraw and input processing on dense selections.
@@ -718,6 +856,8 @@ class VGS_OT_grab(Operator):
         self.face_vertices = []
         self.face_polygons = []
         self.objects = []
+        self.dense_targets = []
+        self.ray_targets = []
         self.object_target_candidates = []
         self.meshes = []
         self.uvs = []
@@ -729,6 +869,13 @@ class VGS_OT_grab(Operator):
     def invoke(self, context, event):
         if ACTIVE:
             return {'CANCELLED'}
+        started = perf_counter()
+        self.object_mode = context.mode=='OBJECT' and context.area.type=='VIEW_3D'
+        self.dense_targets = []
+        self.ray_targets = []
+        self.object_target_candidates = []
+        self.loaded = 0
+        self.first_move = True
         self.area,self.region = context.area,context.region
         self.uv = self.area.type=='IMAGE_EDITOR'
         self.settings = context.scene.vgs_settings
@@ -789,8 +936,7 @@ class VGS_OT_grab(Operator):
                     self.report({'INFO'},'Select geometry and hover a selected vertex, edge or object face before invoking Vertex Grab Snap')
                 self.cleanup()
                 return {'PASS_THROUGH'} if self.release_confirm else {'CANCELLED'}
-            if context.mode=='OBJECT' and not self.uv:
-                self.prepare_object_targets(context)
+            picked = perf_counter()
             if self.face_polygons:
                 self.face_tree=BVHTree.FromPolygons(self.face_vertices,self.face_polygons)
                 self.face_vertices.clear()
@@ -815,6 +961,8 @@ class VGS_OT_grab(Operator):
             context.window_manager.modal_handler_add(self)
             self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel')
             self.area.tag_redraw()
+            if self.settings.timings:
+                print(f'[VGS] {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms pending={len(self.object_target_candidates)}')
             return {'RUNNING_MODAL'}
         except Exception as exc:
             self.cleanup()
@@ -875,6 +1023,7 @@ def draw_settings(context, layout, tool):
     else:
         layout.prop(s,'uv_midpoint',text='Edge Centers')
     layout.prop(s,'radius',text='Pick Radius')
+    layout.prop(s,'timings')
 
 
 class VGS_ToolBase:

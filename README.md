@@ -22,7 +22,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 
 ## Installation
 
-1. Download the installable `vertex_grab_snap-1.0.13.zip` from the release assets (not GitHub's automatic source archive).
+1. Download the installable `vertex_grab_snap-1.0.14.zip` from the release assets (not GitHub's automatic source archive).
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
@@ -71,7 +71,15 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.13.zip
+blender --command extension validate vertex_grab_snap-1.0.14.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
+
+## Development builds and latency checks
+
+On a push to main, check both Blender jobs under Actions before installing the candidate. Extract the outer artifact once. Install the inner ZIP from disk. Use a disposable scene.
+
+Enable **Timings** in Grab & Snap tool settings. On Windows, open Window → Toggle System Console. Compare the same drag with the magnet off and with Vertex, Edge and Face separately. Record the first grab and a repeated grab. The [VGS] lines measure preparation, target lookup and geometry writes in milliseconds, excluding GPU display and subsequent dependency graph updates. Dense overlapping targets can still stall on first entry. UV preparation and dense Edit Mode operations still scale with mesh size.
+
+The headless test exercises registration, mesh picking, movement, target lookup and Edit Mode restoration. It uses synthetic screen coordinates and does not measure rendered frame latency. Run in a fresh background session only.
