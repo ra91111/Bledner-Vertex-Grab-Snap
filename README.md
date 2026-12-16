@@ -10,12 +10,12 @@ Click normally to select. Drag past Blender’s drag threshold to grab from the 
 
 ## Downloads
 
-**Latest tested candidate: 1.0.21** — [Download CI artifact](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49879604227/artifacts/17037197719) (sign-in required; temporary artifact). Passed the expanded 20,000-object suite on Blender 4.5.0 and 5.3.0. Initial target lookup remains costly in crowded scenes.
+**Latest stable version: 1.0.21** — [Download tested build](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49883266722/artifacts/17039532632) (temporary CI artifact; GitHub sign-in required; extract the inner installable ZIP).
 
-- **Latest stable release: 1.0.20** — [Download installable ZIP](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/download/v1.0.20/vertex_grab_snap-1.0.20.zip).
-- [Release notes](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/tag/v1.0.20) · [Verified Blender test run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
+Maintainer-tested and designated stable on December 16, 2026. Includes optimized vertex and edge indexing for large scenes.
 
-Version 1.0.20 improves initial drag responsiveness by deferring mesh access, optimizing dense lookups and isolating session settings. See [CHANGELOG.md](CHANGELOG.md) for details.
+- [Release notes](RELEASE_NOTES.md) · [Automated Blender tests](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49883266722).
+- [Previous published release 1.0.20](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/tag/v1.0.20).
 
 ## Features
 
@@ -29,7 +29,7 @@ Version 1.0.20 improves initial drag responsiveness by deferring mesh access, op
 
 ## Compatibility
 
-Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Version 1.0.20 passed automated packaging, headless regression and virtual-display toolbar click-and-drag tests in Blender 4.5.0 and 5.3.0. The suite includes dense scenes with 2,060,820 vertices, UV snapping, target filtering, cancellation, overlapping instances and nested selections. Intermediate versions and manual interaction on different hardware are not independently verified. Later versions are not certified.
+Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Version 1.0.21 passed automated packaging, headless regression and virtual-display toolbar click-and-drag tests in Blender 4.5.0 and 5.3.0. The suite includes dense scenes with 2,060,820 vertices, UV snapping, target filtering, cancellation, overlapping instances and nested selections. Intermediate versions and manual interaction on different hardware are not independently verified. Later versions are not certified.
 
 ## Installation
 
