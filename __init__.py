@@ -111,6 +111,8 @@ class EdgeBlocks:
     def __init__(self):
         self.blocks = []
         self.pending = array('d')
+        self.row_batches = []
+        self.row_count = 0
 
     def add(self, sa, sb, a, b, wa, wb):
         self.pending.extend((sa[0],sa[1],sb[0],sb[1],a[0],a[1],a[2] if len(a)==3 else 0.,
@@ -123,8 +125,28 @@ class EdgeBlocks:
             rows=np.frombuffer(self.pending,dtype=np.float64).reshape(-1,12).copy()
             self.pending=array('d')
             self.add_rows(rows)
+        self.flush_batches()
+
+    def flush_batches(self):
+        if self.row_batches:
+            rows = np.concatenate(self.row_batches, axis=0)
+            self.row_batches = []
+            self.row_count = 0
+            self.store_rows(rows)
 
     def add_rows(self, rows):
+        if not len(rows):
+            return
+        if len(rows) < EDGE_CHUNK:
+            self.row_batches.append(rows)
+            self.row_count += len(rows)
+            if self.row_count >= EDGE_CHUNK:
+                self.flush_batches()
+            return
+        self.flush_batches()
+        self.store_rows(rows)
+
+    def store_rows(self, rows):
         for start in range(0,len(rows),EDGE_CHUNK):
             part=rows[start:start+EDGE_CHUNK]
             # Spatial grouping makes most blocks cheap to reject. No segments are discarded.
