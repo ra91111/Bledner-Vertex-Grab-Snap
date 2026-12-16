@@ -10,8 +10,8 @@ Click normally to select. Drag past Blender’s drag threshold to grab from the 
 
 ## Downloads
 
-- **Latest tested development build: 1.0.20** — [Download CI artifact](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978/artifacts/17034293112) (GitHub sign-in required; artifacts may expire). [View verified test run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
-- **Latest published release: 1.0.17** — [Download installable ZIP](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/download/v1.0.17/vertex_grab_snap-1.0.17.zip).
+- **Latest stable release: 1.0.20** — [Download installable ZIP](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/download/v1.0.20/vertex_grab_snap-1.0.20.zip).
+- [Release notes](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/tag/v1.0.20) · [Verified Blender test run](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49873766978).
 
 Version 1.0.20 improves initial drag responsiveness by deferring mesh access, optimizing dense lookups and isolating session settings. See [CHANGELOG.md](CHANGELOG.md) for details.
 
@@ -31,7 +31,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 
 ## Installation
 
-1. Download an installable ZIP from Downloads above (not GitHub's automatic source archive). For the 1.0.20 CI build, extract the outer artifact and use the inner extension ZIP.
+1. Download an installable ZIP from Downloads above (not GitHub's automatic source archive).
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
