@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "vertex_grab_snap"
-version = "1.0.15"
+version = "1.0.16"
 name = "Vertex Grab Snap"
 tagline = "Grab and snap objects, mesh elements and UVs from exact points"
 maintainer = "Peter Gatchev"

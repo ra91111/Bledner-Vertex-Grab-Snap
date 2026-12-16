@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.16 — Direct Grab and UV performance
+- Default the shared pick radius to 64 pixels and retain explicit scene overrides.
+- Add optional Direct Grab for Object Mode and UV islands in Edit Mode. Keep the 3D Edit Mode tool selection-based.
+- Batch UV projection and candidate filtering. Preserve per-corner offsets and cancellation.
+- Add automated UV radius, edge, midpoint, movement, restoration and direct-grab tests.
+
 ## 1.0.15 — Close-up dragging and large scenes
 - Reuse projected dense targets while dragging across them. Search nearby blocks for vertices, midpoints and edges.
 - Build a short list around the pointer and defer external targets while the magnet is off. Ctrl still enables snapping mid-drag.

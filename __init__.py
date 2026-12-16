@@ -307,8 +307,9 @@ def pick_source(index, mouse, radius):
 
 
 class VGS_Settings(PropertyGroup):
+    direct_grab: BoolProperty(name='Direct Grab',description='Drag the visible mesh surface or UV island under the pointer without changing selection',default=False)
     timings: BoolProperty(name='Timings', description='Print drag timings in milliseconds to the system console', default=False)
-    radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=22, min=4, max=64, subtype='PIXEL')
+    radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=64, min=4, max=64, subtype='PIXEL')
     face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
     uv_midpoint: BoolProperty(name='UV Edge Centers', description='Also snap to edge centers when UV Edge snapping is enabled; useful in Blender versions without a native UV Edge Center option', default=True)
     floor_grid: BoolProperty(name='Floor Grid', description='In perspective, absolute Grid snaps the grabbed point to the XY floor; turn off to preserve the view plane', default=True)
@@ -532,7 +533,20 @@ class VGS_OT_grab(Operator):
         self.geometry_count += amount
 
     def prepare_objects(self, context):
-        selected = set(context.selected_objects)
+        if getattr(self,'direct',False):
+            origin,direction=self.ray(self.start_mouse)
+            hit,location,_,_,obj,matrix=context.scene.ray_cast(context.evaluated_depsgraph_get(),origin,direction)
+            if not hit or obj is None:
+                return
+            obj=getattr(obj,'original',obj)
+            if (obj.type!='MESH' or obj not in context.visible_objects or obj.hide_select
+                    or obj not in context.selectable_objects or
+                    not np.allclose(matrix,obj.matrix_world,atol=1.e-5,rtol=1.e-6)):
+                return
+            selected={obj}
+            self.direct_location=location.copy()
+        else:
+            selected = set(context.selected_objects)
         if not selected:
             return
         if any(not ob.is_editable or any(ob.lock_location) or ob.constraints for ob in selected):
@@ -654,6 +668,8 @@ class VGS_OT_grab(Operator):
         return hits
 
     def pick_object_face(self, context):
+        if getattr(self,'direct',False):
+            return (0.,self.direct_location.copy(),0.)
         # The scene ray cast uses Blender's evaluated geometry acceleration.
         # No Python polygon traversal, additional BVH, or vertex count cutoff.
         # Only the foremost visible selected mesh is accepted as a face source.
@@ -802,71 +818,190 @@ class VGS_OT_grab(Operator):
                         self.add_face([points[v] for v in f.verts])
         self.begin_targets(context,in_edit)
 
-    def prepare_uv(self, context):
-        ts = context.tool_settings
-        sync = ts.use_uv_select_sync
-        mode = ts.uv_select_mode
-        # Geometry identity is irrelevant for UV snap targets: coincident UV
-        # coordinates and identical UV edges give exactly the same snap point.
-        target_points, target_edges = set(), set()
-        source_points, source_edges = set(), set()
+    def uv_batch(self,coordinates,selected,starts):
+        # Keep face boundaries intact, including n-gons and UV seams.
+        n=len(selected)
+        if not n:
+            return
+        self.count_geometry(n)
+        uv=np.asarray(coordinates,dtype=np.float64)
+        screen=(uv-np.asarray(self.uv_view_min))*np.asarray(self.uv_view_scale)
+        flags=np.frombuffer(selected,dtype=np.uint8).view(np.bool_)
+        x,y=screen.T
+        mx,my=self.start_mouse
+        r=self.pick_radius
+        def add_points(index,ids):
+            if len(ids):
+                rows=np.zeros((len(ids),6))
+                rows[:,:2]=screen[ids]
+                rows[:,2:4]=uv[ids]
+                index.points.add_rows(rows)
+        ids=np.flatnonzero(flags & (np.abs(x-mx)<=r) & (np.abs(y-my)<=r))
+        if len(ids):
+            ds=(x[ids]-mx)**2+(y[ids]-my)**2
+            k=int(ds.argmin())
+            add_points(self.sources,ids[k:k+1])
+        if self.need_points:
+            ids=np.flatnonzero(~flags & (x>=-128)&(y>=-128)&
+                               (x<=self.region.width+128)&(y<=self.region.height+128))
+            add_points(self.targets,ids)
+        edges_needed=self.sources.nearest_point(self.start_mouse,source_pick_radii(r)[0]) is None
+        if not edges_needed and not self.need_edges:
+            return
+        nxt=np.arange(1,n+1)
+        nxt[np.asarray(starts[1:]+[n])-1]=starts
+        x2,y2=x[nxt],y[nxt]
+        def add_edges(index,mask):
+            a=np.flatnonzero(mask)
+            if not len(a):
+                return
+            b=nxt[a]
+            rows=np.zeros((len(a),12))
+            rows[:,:2]=screen[a]
+            rows[:,2:4]=screen[b]
+            rows[:,4:6]=uv[a]
+            rows[:,7:9]=uv[b]
+            rows[:,10:]=1.
+            index.edges.add_rows(rows)
+        if edges_needed:
+            add_edges(self.sources,flags & flags[nxt] & (np.maximum(x,x2)>=mx-r) &
+                      (np.minimum(x,x2)<=mx+r) & (np.maximum(y,y2)>=my-r) &
+                      (np.minimum(y,y2)<=my+r))
+        if self.need_edges:
+            add_edges(self.targets,~flags & ~flags[nxt] & (np.maximum(x,x2)>=-128) &
+                      (np.minimum(x,x2)<=self.region.width+128) & (np.maximum(y,y2)>=-128) &
+                      (np.minimum(y,y2)<=self.region.height+128))
+
+    def uv_seed(self,context,sync):
+        # Even-odd polygon containment, then nearest visible edge within pick radius.
+        # Test in screen units so non-square textures keep the same pixel tolerance.
+        x,y=self.start_mouse
+        ox,oy=self.uv_view_min
+        sx,sy=self.uv_view_scale
+        best=self.pick_radius**2
+        seed=None
         for ob in edit_objects(context):
-            bm = bmesh.from_edit_mesh(ob.data)
-            layer = bm.loops.layers.uv.active
+            bm=bmesh.from_edit_mesh(ob.data)
+            layer=bm.loops.layers.uv.active
             if layer is None:
                 continue
-            saved = []
-            for f in bm.faces:
-                if f.hide or (not sync and not f.select):
+            faces,points,starts=[],[],[]
+            def check():
+                nonlocal best,seed
+                if not faces:
+                    return False
+                xy=np.asarray(points)
+                ax=(xy[:,0]-ox)*sx-x
+                ay=(xy[:,1]-oy)*sy-y
+                nxt=np.arange(1,len(ax)+1)
+                nxt[np.asarray(starts[1:]+[len(ax)])-1]=starts
+                dx,dy=ax[nxt]-ax,ay[nxt]-ay
+                cross=((ay>0)!=(ay[nxt]>0)) & (ax-ay*dx/np.where(dy!=0,dy,1)>0)
+                inside=np.flatnonzero(np.bitwise_xor.reduceat(cross,starts))
+                if len(inside):
+                    seed=(ob,faces[inside[0]])
+                    self.direct_inside=True
+                    return True
+                t=np.clip(-(ax*dx+ay*dy)/np.maximum(dx*dx+dy*dy,1.e-20),0,1)
+                ds=(ax+t*dx)**2+(ay+t*dy)**2
+                i=int(ds.argmin())
+                if ds[i]<=best:
+                    best=ds[i]
+                    seed=(ob,faces[np.searchsorted(starts,i,side='right')-1])
+                return False
+            for face in bm.faces:
+                if face.hide or (not sync and not face.select):
                     continue
-                loops = list(f.loops)
-                flags = [uv_selection(bm, f, l, layer, sync, mode) for l in loops]
-                if not self.need_targets and not any(flags):
+                faces.append(face)
+                starts.append(len(points))
+                points.extend(l[layer].uv[:] for l in face.loops)
+                if len(points)>=32768:
+                    if check():
+                        return seed
+                    faces.clear()
+                    points.clear()
+                    starts.clear()
+            if check():
+                return seed
+        return seed
+
+    def uv_island(self,ob,face,sync):
+        layer=bmesh.from_edit_mesh(ob.data).loops.layers.uv.active
+        island={face}
+        todo=[face]
+        while todo:
+            current=todo.pop()
+            for l in current.loops:
+                for other in l.edge.link_loops:
+                    adjacent=other.face
+                    if adjacent in island or adjacent.hide or (not sync and not adjacent.select):
+                        continue
+                    a,b=other,other.link_loop_next
+                    if a.vert!=l.vert:
+                        a,b=b,a
+                    if (a[layer].uv[:]==l[layer].uv[:] and
+                            b[layer].uv[:]==l.link_loop_next[layer].uv[:]):
+                        island.add(adjacent)
+                        todo.append(adjacent)
+        return island
+
+    def prepare_uv(self, context):
+        ts=context.tool_settings
+        sync,mode=ts.use_uv_select_sync,ts.uv_select_mode
+        direct=getattr(self,'direct',False)
+        self.direct_inside=False
+        if direct:
+            seed=self.uv_seed(context,sync)
+            if seed is None:
+                return
+            owner,first=seed
+            island=self.uv_island(owner,first,sync)
+        for ob in edit_objects(context):
+            bm=bmesh.from_edit_mesh(ob.data)
+            layer=bm.loops.layers.uv.active
+            if layer is None:
+                continue
+            saved=[]
+            coords,flags,starts=[],bytearray(),[]
+            modern=hasattr(bmesh.types.BMLoop,'uv_select_vert')
+            mesh_selection=sync and (not modern or not getattr(bm,'uv_select_sync_valid',True))
+            for face in bm.faces:
+                if face.hide or (not sync and not face.select):
                     continue
-                self.count_geometry(len(loops))
-                points = [l[layer].uv.copy() for l in loops]
-                projected = [None]*len(loops)
-                def project_at(i):
-                    if projected[i] is None:
-                        projected[i] = self.project(points[i])
-                    return projected[i]
-                for i,l in enumerate(loops):
-                    w = points[i]
-                    key = (w.x,w.y)
-                    j = (i+1)%len(loops)
-                    if flags[i]:
-                        saved.append((l,w))
-                        # Keep only source candidates near the mouse, not all
-                        # corners of the selected island. All loops still move.
-                        pp = project_at(i)
-                        q = pp[0]
-                        if abs(q.x-self.start_mouse.x)<=self.pick_radius and abs(q.y-self.start_mouse.y)<=self.pick_radius and key not in source_points:
-                            source_points.add(key)
-                            self.add_point(self.sources,w,pp)
-                    elif self.need_points and key not in target_points:
-                        pp = project_at(i)
-                        q = pp[0]
-                        if -128<=q.x<=self.region.width+128 and -128<=q.y<=self.region.height+128:
-                            target_points.add(key)
-                            self.add_point(self.targets,w,pp)
-                    if (flags[i] and flags[j]) or (self.need_edges and not flags[i] and not flags[j]):
-                        source = flags[i]
-                        seen = source_edges if source else target_edges
-                        other = (points[j].x,points[j].y)
-                        edge_key = (key,other) if key<=other else (other,key)
-                        if edge_key in seen:
-                            continue
-                        pa,pb = project_at(i),project_at(j)
-                        qa,qb = pa[0],pb[0]
-                        if source:
-                            x,y = self.start_mouse
-                            r = self.pick_radius
-                            if max(qa.x,qb.x)<x-r or min(qa.x,qb.x)>x+r or max(qa.y,qb.y)<y-r or min(qa.y,qb.y)>y+r:
-                                continue
-                        elif max(qa.x,qb.x)<-128 or min(qa.x,qb.x)>self.region.width+128 or max(qa.y,qb.y)<-128 or min(qa.y,qb.y)>self.region.height+128:
-                            continue
-                        seen.add(edge_key)
-                        self.add_edge(w,points[j],pa,pb,index=self.sources if source else self.targets)
+                if direct:
+                    moving=ob==owner and face in island
+                    if not moving and not self.need_targets:
+                        continue
+                start=len(flags)
+                starts.append(start)
+                for loop in face.loops:
+                    if direct:
+                        selected=moving
+                    elif mesh_selection:
+                        selected=loop.vert.select
+                    elif modern:
+                        selected=(loop.uv_select_vert or
+                                  (mode=='EDGE' and (loop.uv_select_edge or loop.link_loop_prev.uv_select_edge)) or
+                                  (mode=='FACE' and getattr(face,'uv_select',False)))
+                    else:
+                        selected=uv_selection(bm,face,loop,layer,sync,mode)
+                    flags.append(selected)
+                    if selected:
+                        point=loop[layer].uv.copy()
+                        saved.append((loop,point))
+                        coords.append(point[:])
+                    elif self.need_targets:
+                        coords.append(loop[layer].uv[:])
+                    else:
+                        coords.append((0.,0.))
+                if not self.need_targets and not any(flags[start:]):
+                    del flags[start:]
+                    del coords[start:]
+                    starts.pop()
+                if len(flags)>=65536:
+                    self.uv_batch(coords,flags,starts)
+                    coords,flags,starts=[],bytearray(),[]
+            self.uv_batch(coords,flags,starts)
             if saved:
                 self.uvs.append((ob.data,bm,layer,saved))
 
@@ -925,10 +1060,9 @@ class VGS_OT_grab(Operator):
         for mesh, bm, layer, saved in self.uvs:
             if not bm.is_valid:
                 raise RuntimeError('UV mesh changed during the drag')
-            dx,dy = delta
             for loop, original in saved:
                 if loop.is_valid:
-                    loop[layer].uv = (original.x+dx,original.y+dy)
+                    loop[layer].uv = original + delta
             # UV translation never changes mesh topology or tessellation.
             bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
             mesh.update_tag()
@@ -1081,6 +1215,7 @@ class VGS_OT_grab(Operator):
         self.area,self.region = context.area,context.region
         self.uv = self.area.type=='IMAGE_EDITOR'
         self.settings = context.scene.vgs_settings
+        self.direct = self.settings.direct_grab and (self.object_mode or self.uv)
         self.ts = context.tool_settings
         self.space = context.space_data
         self.screen = context.screen
@@ -1132,6 +1267,10 @@ class VGS_OT_grab(Operator):
                 hit = self.pick_object_face(context)
                 if hit is not None:
                     source_kind = 'Face'
+            if hit is None and self.uv and self.direct and self.direct_inside:
+                point=self.uv_view_min+Vector((self.start_mouse.x/self.uv_view_scale.x,
+                                               self.start_mouse.y/self.uv_view_scale.y))
+                hit,source_kind=(0.,point,0.),'Island'
             self.source_kind = source_kind
             if not hit or not (self.objects or self.meshes or self.uvs):
                 if not self.release_confirm:
@@ -1214,7 +1353,8 @@ class VGS_OT_grab(Operator):
 
 def draw_settings(context, layout, tool):
     s = context.scene.vgs_settings
-    layout.label(text='Uses Blender Snapping')
+    if context.mode=='OBJECT' or context.area.type=='IMAGE_EDITOR':
+        layout.prop(s,'direct_grab',toggle=True)
     if context.area.type=='VIEW_3D':
         layout.prop(s,'floor_grid',text='Floor Grid')
         if context.mode == 'OBJECT':
