@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.19 — Drag handling and cancellation
+- Start toolbar grabs at Blender's drag threshold using the original press point. Defer external target scans until needed.
+- Pass blocked toolbar drags through. Translate location channels in parent space to preserve rotation and signed scale on cancel.
+- Refresh Edit Mode triangulation on confirm and cancel. Ignore repeated axis key events.
+- Preserve viewport gizmo preferences. Keep Timings session-only and flag unsupported transform options in the header.
+- Retain the 64 px default and existing scene-specific tool options.
+
 ## 1.0.18 — Target filters and UV snapping controls
 - Respect Only Selectable for external targets and Blender's three mesh Edit Mode target filters.
 - Expose independent UV Edges and UV Midpoints target switches, off by default. Source grabbing is unchanged.

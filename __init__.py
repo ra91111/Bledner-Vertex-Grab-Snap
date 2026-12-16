@@ -13,7 +13,7 @@ from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 from bpy_extras import view3d_utils
-from bpy.props import BoolProperty, FloatProperty, IntProperty, EnumProperty, PointerProperty
+from bpy.props import BoolProperty, IntProperty, PointerProperty
 from bpy.types import Operator, PropertyGroup, WorkSpaceTool
 
 POINT_CHUNK = 65_536
@@ -308,7 +308,7 @@ def pick_source(index, mouse, radius):
 
 class VGS_Settings(PropertyGroup):
     direct_grab: BoolProperty(name='Direct Grab',description='Drag the visible mesh surface or UV island under the pointer without changing selection',default=False)
-    timings: BoolProperty(name='Timings', description='Print drag timings in milliseconds to the system console', default=False)
+
     radius: IntProperty(name='Pick Radius', description='Screen-space radius for grabbing vertices, edge midpoints and edges, and for snap targets', default=64, min=4, max=64, subtype='PIXEL')
     face_grab: BoolProperty(name='Face Grab', description='In Object Mode, drag the exact surface point under the mouse when no nearby vertex or edge is picked', default=True)
     uv_edges: BoolProperty(name='UV Edges',description='Include visible UV edges as snap targets alongside the native UV settings',default=False)
@@ -555,15 +555,25 @@ class VGS_OT_grab(Operator):
             selected = set(context.selected_objects)
         if not selected:
             return
-        if any(not ob.is_editable or any(ob.lock_location) or ob.constraints for ob in selected):
-            raise RuntimeError('Select editable objects without location locks or constraints for exact snapping')
+        self.blocked = any(not ob.is_editable or any(ob.lock_location) or ob.constraints for ob in selected)
         # Selected descendants already move with a selected ancestor.
         for ob in selected:
             parent = ob.parent
             while parent and parent not in selected:
                 parent = parent.parent
             if parent is None and not ob.hide_get() and ob.is_editable:
-                self.objects.append((ob, ob.matrix_world.copy()))
+                # Translate only location channels. Preserve signed scale, rotation and deltas.
+                inverse = None
+                if ob.parent:
+                    try:
+                        if ob.parent_type == 'OBJECT':
+                            inverse = (ob.parent.matrix_world @ ob.matrix_parent_inverse).to_3x3().inverted()
+                        else:
+                            # Bone and vertex parents have an additional attachment transform.
+                            inverse = ob.matrix_basis.to_3x3() @ ob.matrix_world.to_3x3().inverted()
+                    except ValueError:
+                        self.blocked = True
+                self.objects.append((ob, ob.location.copy(), inverse))
         dg = context.evaluated_depsgraph_get()
         sources = [ob for ob in selected if ob.type=='MESH' and
                    self.in_bounds(self.screen_bounds(ob.evaluated_get(dg)),self.start_mouse)]
@@ -588,10 +598,8 @@ class VGS_OT_grab(Operator):
         self.defer_targets = False
         if not self.need_targets or (not self.object_mode and not context.tool_settings.use_snap_nonedit):
             return
-        if getattr(self,'magnet_off',False):
-            self.defer_targets = True
-        else:
-            self.build_bounds(context)
+        # A miss or blocked drag must never scan the scene for targets.
+        self.defer_targets = True
 
     def build_bounds(self,context):
         self.defer_targets = False
@@ -1022,8 +1030,6 @@ class VGS_OT_grab(Operator):
                 self.uvs.append((ob.data,bm,layer,saved))
 
     def raw_position(self, mouse):
-        if self.uv:
-            return Vector(self.region.view2d.region_to_view(round(mouse.x), round(mouse.y)))
         return view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, mouse, self.base)
 
     def grid_steps(self):
@@ -1061,11 +1067,14 @@ class VGS_OT_grab(Operator):
                     return Vector((quantize(p.x,steps[0]),quantize(p.y,steps[1]),0.0))
         return Vector([quantize(v, step) for v,step in zip(p,steps)])
 
+    def finish_edit(self):
+        for mesh, bm, _, _ in self.meshes:
+            if bm.is_valid:
+                bmesh.update_edit_mesh(mesh, loop_triangles=True, destructive=False)
+
     def move(self, delta):
-        for ob, mat in self.objects:
-            m = mat.copy()
-            m.translation = mat.translation + delta
-            ob.matrix_world = m
+        for ob, original, inverse in self.objects:
+            ob.location = original + (inverse @ delta if inverse is not None else delta)
         for mesh, bm, inv, saved in self.meshes:
             d = inv @ delta
             for v, original in saved:
@@ -1148,7 +1157,7 @@ class VGS_OT_grab(Operator):
             before_move = perf_counter()
             self.move(delta)
             elapsed = perf_counter()-stamp
-            if self.settings.timings and (self.first_move or elapsed>.016):
+            if bpy.context.window_manager.vgs_timings and (self.first_move or elapsed>.016):
                 print(f'[VGS] first={self.first_move} target={(before_move-stamp)*1000:.2f} ms apply={(elapsed+stamp-before_move)*1000:.2f} ms loaded={self.loaded} dense_reads={self.dense_reads} active={len(self.targets.projections)} mouse=({mouse.x:.0f},{mouse.y:.0f})')
             self.first_move = False
             self.last_applied = self.current.copy()
@@ -1156,7 +1165,7 @@ class VGS_OT_grab(Operator):
                 # Leave room for Blender redraw and input processing on dense selections.
                 cost = perf_counter()-stamp
                 self.update_interval = max(DRAG_INTERVAL,min(0.20,cost*1.35))
-        self.area.header_text_set('Grab & Snap | '+self.source_kind+' → '+kind+' | '+('XYZ'[self.axis] if self.axis is not None else 'Free axes')+' | Ctrl: invert snapping | Esc: cancel')
+        self.area.header_text_set('Grab & Snap | '+self.source_kind+' → '+kind+' | '+('XYZ'[self.axis] if self.axis is not None else 'Free axes')+' | Ctrl: invert snapping | Esc: cancel'+self.warning)
         self.area.tag_redraw()
 
     def _draw_snap_overlay(self):
@@ -1266,7 +1275,12 @@ class VGS_OT_grab(Operator):
         self.kind = 'Free'
         self.moved = False
         # Use the actual press position, not a previous drag event's coordinates.
-        self.start_mouse = Vector((event.mouse_region_x, event.mouse_region_y))
+        if event.value == 'CLICK_DRAG':
+            self.start_mouse = Vector((event.mouse_prev_press_x-self.region.x,
+                                       event.mouse_prev_press_y-self.region.y))
+        else:
+            self.start_mouse = Vector((event.mouse_region_x, event.mouse_region_y))
+        self.blocked = False
         self.pick_radius = self.settings.radius
         self.last_update_time = -math.inf
         self.update_interval = DRAG_INTERVAL
@@ -1293,6 +1307,12 @@ class VGS_OT_grab(Operator):
                     self.report({'INFO'},'Select geometry and hover a selected vertex, edge or object face before invoking Vertex Grab Snap')
                 self.cleanup()
                 return {'PASS_THROUGH'} if self.release_confirm else {'CANCELLED'}
+            if self.blocked:
+                self.cleanup()
+                if self.release_confirm:
+                    return {'PASS_THROUGH'}
+                self.report({'WARNING'},'Check object editability, locks, constraints and parent scale')
+                return {'CANCELLED'}
             picked = perf_counter()
             if self.face_polygons:
                 self.face_tree=BVHTree.FromPolygons(self.face_vertices,self.face_polygons)
@@ -1316,10 +1336,25 @@ class VGS_OT_grab(Operator):
             self.handler = self.space_class.draw_handler_add(self._draw_snap_overlay,(), 'WINDOW','POST_PIXEL')
             ACTIVE.append(self)
             context.window_manager.modal_handler_add(self)
-            self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel')
+            ignored = []
+            if getattr(self.ts,'use_proportional_edit_objects' if self.object_mode else 'use_proportional_edit',False):
+                ignored.append('proportional editing')
+            if self.meshes:
+                if self.ts.use_mesh_automerge:
+                    ignored.append('auto merge')
+                if any(mesh.use_mirror_x or mesh.use_mirror_y or mesh.use_mirror_z for mesh,*_ in self.meshes):
+                    ignored.append('mirror')
+            if self.object_mode and self.ts.use_keyframe_insert_auto:
+                ignored.append('auto key')
+            if not self.uv and getattr(self.ts,'use_snap_backface_culling',False):
+                ignored.append('backface culling')
+            if not self.uv and context.scene.transform_orientation_slots[0].type != 'GLOBAL':
+                ignored.append('custom orientation (world axes used)')
+            self.warning = ' | Ignored: '+', '.join(ignored) if ignored else ''
+            self.area.header_text_set(f'Vertex Grab Snap | Drag from {source_kind} | Esc: cancel'+self.warning)
             self.area.tag_redraw()
-            if self.settings.timings:
-                print(f'[VGS] 1.0.18 direct={self.direct} {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
+            if bpy.context.window_manager.vgs_timings:
+                print(f'[VGS] direct={self.direct} {context.mode} {self.area.type} prepare+pick={(picked-started)*1000:.2f} ms total press={(perf_counter()-started)*1000:.2f} ms bounds={len(self.object_target_candidates)} deferred={self.defer_targets}')
             return {'RUNNING_MODAL'}
         except Exception as exc:
             self.cleanup()
@@ -1329,6 +1364,7 @@ class VGS_OT_grab(Operator):
     def cancel(self, context):
         try:
             self.move(Vector((0,0) if self.uv else (0,0,0)))
+            self.finish_edit()
         finally:
             self.cleanup()
 
@@ -1345,9 +1381,10 @@ class VGS_OT_grab(Operator):
                 if self.moved or (Vector((event.mouse_x-self.region.x,event.mouse_y-self.region.y))-self.start_mouse).length>=2:
                     self.moved = True
                     self.update(event, force=True)
+                    self.finish_edit()
                 self.cleanup()
                 return {'FINISHED'} if self.moved else {'CANCELLED'}
-            if event.value=='PRESS' and event.type in {'X','Y','Z'}:
+            if event.value=='PRESS' and event.type in {'X','Y','Z'} and not getattr(event,'is_repeat',False):
                 axis = 'XYZ'.index(event.type)
                 if not self.uv or axis<2:
                     self.axis = None if self.axis==axis else axis
@@ -1382,7 +1419,7 @@ def draw_settings(context, layout, tool):
         layout.prop(s,'uv_edges',text='UV Edges',toggle=True)
         layout.prop(s,'uv_midpoint',text='UV Midpoints',toggle=True)
     layout.prop(s,'radius',text='Pick Radius')
-    layout.prop(s,'timings')
+    layout.prop(context.window_manager,'vgs_timings')
 
 
 class VGS_ToolBase:
@@ -1392,8 +1429,8 @@ class VGS_ToolBase:
     bl_icon = str(Path(__file__).resolve().parent / 'icons' / 'grab_snap_108')
     bl_widget = 'VIEW3D_GGT_xform_gizmo'
     bl_operator = 'vgs.grab'
-    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS'}, {'properties':[('release_confirm',True)]}),
-                 ('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS','ctrl':True}, {'properties':[('release_confirm',True)]}),)
+    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'CLICK_DRAG'}, {'properties':[('release_confirm',True)]}),
+                 ('vgs.grab', {'type':'LEFTMOUSE','value':'CLICK_DRAG','ctrl':True}, {'properties':[('release_confirm',True)]}),)
     draw_settings = staticmethod(draw_settings)
 
 
@@ -1425,19 +1462,12 @@ def register():
             classes.append(cls)
         bpy.types.Scene.vgs_settings = PointerProperty(type=VGS_Settings)
         scene_property = True
+        bpy.types.WindowManager.vgs_timings = BoolProperty(name='Timings', default=False,
+            options={'SKIP_SAVE'}, description='Print drag timings in milliseconds to the system console')
         for tool in (VGS_WST_object, VGS_WST_edit, VGS_WST_uv):
             # Standalone tool: no tool group/separator or global keymap changes.
             bpy.utils.register_tool(tool, after={'builtin.move'}, separator=False, group=False)
             REGISTERED_TOOLS.append(tool)
-        # Blender's native transform widget uses viewport flags for custom tools.
-        # Initialize translation in open 3D viewports; keep the native toggle editable.
-        wm = bpy.context.window_manager
-        if wm is not None:
-            for window in wm.windows:
-                for area in window.screen.areas:
-                    if area.type == 'VIEW_3D':
-                        area.spaces.active.show_gizmo_object_translate = True
-                        area.tag_redraw()
     except Exception:
         for tool in reversed(REGISTERED_TOOLS):
             try:
@@ -1445,6 +1475,8 @@ def register():
             except Exception:
                 pass
         REGISTERED_TOOLS.clear()
+        if hasattr(bpy.types.WindowManager, 'vgs_timings'):
+            del bpy.types.WindowManager.vgs_timings
         if scene_property and hasattr(bpy.types.Scene, 'vgs_settings'):
             del bpy.types.Scene.vgs_settings
         for cls in reversed(classes):
@@ -1467,6 +1499,8 @@ def unregister():
         except (RuntimeError, ValueError, ReferenceError, KeyError):
             pass
     REGISTERED_TOOLS.clear()
+    if hasattr(bpy.types.WindowManager, 'vgs_timings'):
+        del bpy.types.WindowManager.vgs_timings
     if hasattr(bpy.types.Scene, 'vgs_settings'):
         del bpy.types.Scene.vgs_settings
     for cls in (VGS_OT_grab, VGS_Settings):

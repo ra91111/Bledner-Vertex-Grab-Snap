@@ -160,7 +160,15 @@ for cancel in (True,False):
     tool=env['Probe']()
     tool.release_confirm=True
     tool.report=lambda level,message:print(level,message)
-    assert tool.invoke(test_context,event('LEFTMOUSE','PRESS',400))=={'RUNNING_MODAL'}
+    drag=event('LEFTMOUSE','CLICK_DRAG',420)
+    drag.mouse_prev_press_x=drag.mouse_prev_press_y=400
+    assert tool.invoke(test_context,drag)=={'RUNNING_MODAL'}
+    assert tuple(tool.start_mouse)==(400,400)
+    tool.modal(test_context,event('X','PRESS',420))
+    repeat=event('X','PRESS',420)
+    repeat.is_repeat=True
+    tool.modal(test_context,repeat)
+    assert tool.axis==0
     assert tool.modal(test_context,event('MOUSEMOVE','NOTHING',464))=={'RUNNING_MODAL'}
     assert abs(tool.current.x-tool.base.x-.0625)<1.e-6
     if cancel:

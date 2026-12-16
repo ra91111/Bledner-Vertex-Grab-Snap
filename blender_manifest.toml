@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "vertex_grab_snap"
-version = "1.0.18"
+version = "1.0.19"
 name = "Vertex Grab Snap"
 tagline = "Grab and snap objects, mesh elements and UVs from exact points"
 maintainer = "Peter Gatchev"
@@ -9,3 +9,4 @@ tags = ["UV", "3D View"]
 blender_version_min = "4.5.0"
 license = ["SPDX:GPL-3.0-or-later"]
 copyright = ["2026 Peter Gatchev"]
+website = "https://github.com/ra91111/Bledner-Vertex-Grab-Snap"

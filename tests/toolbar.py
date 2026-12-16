@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Run only in an isolated graphical Blender with --enable-event-simulate."""
+import bpy
+import importlib.util
+import sys
+import traceback
+from pathlib import Path
+from bpy_extras.view3d_utils import location_3d_to_region_2d
+
+def exercise():
+    root=Path(sys.argv[sys.argv.index('--')+1]).resolve()
+    spec=importlib.util.spec_from_file_location('vertex_grab_snap',root/'__init__.py')
+    addon=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=addon
+    spec.loader.exec_module(addon)
+    addon.register()
+    window=bpy.context.window_manager.windows[0]
+    area=next(a for a in window.screen.areas if a.type=='VIEW_3D')
+    region=next(r for r in area.regions if r.type=='WINDOW')
+    space=area.spaces.active
+    space.show_gizmo=False
+    ob=bpy.data.objects['Cube']
+    with bpy.context.temp_override(window=window,area=area,region=region):
+        bpy.context.tool_settings.use_snap=False
+        assert bpy.ops.wm.tool_set_by_id(name='vgs.object_grab')=={'FINISHED'}
+        bpy.ops.object.select_all(action='DESELECT')
+    yield
+    corners=[location_3d_to_region_2d(region,space.region_3d,v.co) for v in ob.data.vertices]
+    point=max(corners,key=lambda v:v.x)
+    x,y=region.x+round(point.x)-3,region.y+round(point.y)
+    def send(kind,value,dx=0):
+        window.event_simulate(type=kind,value=value,x=x+dx,y=y)
+    send('MOUSEMOVE','NOTHING')
+    yield
+    send('LEFTMOUSE','PRESS')
+    yield
+    assert not addon.ACTIVE
+    send('LEFTMOUSE','RELEASE')
+    yield
+    assert ob.select_get() and not addon.ACTIVE, 'plain click did not select cube'
+    send('LEFTMOUSE','PRESS')
+    yield
+    assert not addon.ACTIVE
+    send('MOUSEMOVE','NOTHING',24)
+    yield
+    assert addon.ACTIVE, 'toolbar drag did not start'
+    tool=addon.ACTIVE[0]
+    assert abs(tool.start_mouse.x-(x-region.x))<1,tool.start_mouse
+    send('MOUSEMOVE','NOTHING',85)
+    yield
+    send('LEFTMOUSE','RELEASE',85)
+    yield
+    assert not addon.ACTIVE and ob.location.length>.01
+    print('TOOLBAR PASS',bpy.app.version_string,flush=True)
+
+steps=exercise()
+def tick():
+    try:
+        next(steps)
+        return .35
+    except StopIteration:
+        pass
+    except Exception:
+        traceback.print_exc()
+    bpy.ops.wm.quit_blender()
+    return None
+
+bpy.app.timers.register(tick,first_interval=2)

@@ -1,10 +1,12 @@
 # Vertex Grab Snap
 
-![Vertex Grab Snap — Grab any point. Snap precisely.](featured-image.png)
+![Vertex Grab Snap — Grab any point. Snap precisely.](https://raw.githubusercontent.com/ra91111/Bledner-Vertex-Grab-Snap/main/featured-image.png)
 
 **Grab anywhere. Snap precisely.**
 
 Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving selected objects, mesh elements and UV islands from an exact geometry point, rather than only from the object origin or selection pivot. Inspired by point-based snapping workflows in 3D modeling tools.
+
+Click normally to select. Drag past Blender’s drag threshold to grab from the original press point. Timings are session-only. Tool options remain scene-specific.
 
 ## Features
 
@@ -22,7 +24,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 
 ## Installation
 
-1. Download the installable `vertex_grab_snap-1.0.18.zip` from the release assets (not GitHub's automatic source archive).
+1. Download the installable `vertex_grab_snap-1.0.19.zip` from the release assets (not GitHub's automatic source archive).
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
@@ -50,7 +52,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 - **Floor Grid:** In perspective, absolute Grid snapping projects the reference onto world Z=0 when no axis constraint is active. Disable this if you want to preserve the view-depth-based target.
 - **UV Edges** and **UV Midpoints** independently add snap destinations in the UV Editor. Both start off. Enable the UV magnet or hold Ctrl to snap. Native UV vertex and grid choices stay unchanged. When several target types are enabled, nearby vertices take priority. For midpoint-only placement, turn off Vertex and UV Edges.
 - In the 3D View, **Only Selectable** filters external object targets. In mesh Edit Mode the native self, other edited objects and non-edited object filters determine which targets are eligible. Selected geometry can still move.
-- **Move Gizmo:** Show the standard translation gizmo. The extension enables the translation display flag in open 3D viewports on registration. If necessary, enable Show Gizmos and Move Gizmo in newly opened viewports.
+- **Move Gizmo:** Show the standard translation gizmo. Enable Show Gizmos and Move Gizmo if needed. Installation leaves viewport settings unchanged.
 
 For absolute placement, use **Grid** instead of **Increment**. In UV editing, fixed grid and image-pixel spacing are read from the UV editor where supported; dynamic spacing is estimated from view scale.
 
@@ -73,7 +75,7 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.18.zip
+blender --command extension validate vertex_grab_snap-1.0.19.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
