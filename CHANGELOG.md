@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.15 — Close-up dragging and large scenes
+- Reuse projected dense targets while dragging across them. Search nearby blocks for vertices, midpoints and edges.
+- Build a short list around the pointer and defer external targets while the magnet is off. Ctrl still enables snapping mid-drag.
+- In Edit Mode, query other meshes on demand. UV movement is unchanged.
+- Track dense reads, active dense targets and pointer coordinates with Timings.
+- Add close-up traversal, overlap and multi-object checks on Blender 4.5 and 5.3.
+
 ## 1.0.14 — Grab latency
 - Index Object Mode targets as the pointer approaches them. Dense meshes use a local search window for vertex and edge snapping.
 - Use evaluated mesh ray casts for Object Mode face targets and skip unnecessary Edit Mode edge scans.

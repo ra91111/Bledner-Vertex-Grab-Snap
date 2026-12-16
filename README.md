@@ -18,11 +18,11 @@ Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving select
 
 ## Compatibility
 
-Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. The release has passed static package checks; interactive compatibility across that full range is not independently verified. Later versions are not certified.
+Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Headless tests cover 4.5.0 and 5.3.0; interactive compatibility across that full range is not independently verified. Later versions are not certified.
 
 ## Installation
 
-1. Download the installable `vertex_grab_snap-1.0.14.zip` from the release assets (not GitHub's automatic source archive).
+1. Download the installable `vertex_grab_snap-1.0.15.zip` from the release assets (not GitHub's automatic source archive).
 2. In Blender, open **Edit → Preferences → Get Extensions**, open the menu and choose **Install from Disk**. Select the ZIP. Enable the extension if needed.
 3. Press **T** to reveal the toolbar in the 3D View or UV Editor. Choose **Grab & Snap**, near the Move tool. The icon shows a cube, a dashed guide and a crosshair.
 
@@ -71,7 +71,7 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.14.zip
+blender --command extension validate vertex_grab_snap-1.0.15.zip
 ```
 
 See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
@@ -83,3 +83,17 @@ On a push to main, check both Blender jobs under Actions before installing the c
 Enable **Timings** in Grab & Snap tool settings. On Windows, open Window → Toggle System Console. Compare the same drag with the magnet off and with Vertex, Edge and Face separately. Record the first grab and a repeated grab. The [VGS] lines measure preparation, target lookup and geometry writes in milliseconds, excluding GPU display and subsequent dependency graph updates. Dense overlapping targets can still stall on first entry. UV preparation and dense Edit Mode operations still scale with mesh size.
 
 The headless test exercises registration, mesh picking, movement, target lookup and Edit Mode restoration. It uses synthetic screen coordinates and does not measure rendered frame latency. Run in a fresh background session only.
+
+### Close-up snapping
+
+Dense vertex and edge targets are projected on first contact. The tool reuses these projections until the drag ends and checks blocks near the pointer. The cache has a soft budget of about 192 MiB for projected arrays. Active targets, temporary arrays and other indexes can use more. Face centers use a separate path. A new drag starts with fresh geometry.
+
+With Timings enabled, compare dense_reads against loaded while crossing several meshes. A steady dense_reads value means the drag is reusing projections. A first visit, overlapping meshes or a return after eviction can still cost time.
+
+To run the regression suite from the repository root in an isolated Blender process, use:
+
+```bash
+blender -b --factory-startup --python-exit-code 1 -P tests/many.py -- .
+```
+
+The test builds 3,000 background cubes and 20 independent dense grids. It checks positions across three adjacent targets at two camera distances. TRAVERSE reports total lookup time across 81 positions, the 95th percentile and the slowest lookup. These are CPU measurements with synthetic pointer positions, excluding GPU drawing and event delivery.

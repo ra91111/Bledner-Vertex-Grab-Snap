@@ -59,4 +59,4 @@ jobs:
         run: |
           blender --command extension validate dist/*.zip
           unzip -q dist/*.zip -d candidate
-          blender -b --factory-startup --python-exit-code 1 -P tests/drag.py -- candidate
+          blender -b --factory-startup --python-exit-code 1 -P tests/many.py -- candidate
