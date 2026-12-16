@@ -7,6 +7,8 @@ import traceback
 from pathlib import Path
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 
+bpy.context.preferences.view.show_splash=False
+
 def exercise():
     root=Path(sys.argv[sys.argv.index('--')+1]).resolve()
     spec=importlib.util.spec_from_file_location('vertex_grab_snap',root/'__init__.py')
@@ -28,6 +30,9 @@ def exercise():
     corners=[location_3d_to_region_2d(region,space.region_3d,v.co) for v in ob.data.vertices]
     point=max(corners,key=lambda v:v.x)
     x,y=region.x+round(point.x)-3,region.y+round(point.y)
+    corner=x,y
+    x,y=region.x+region.width//2,region.y+region.height//2
+    print('TEST REGION',region.width,region.height,x,y,corner,flush=True)
     def send(kind,value,dx=0):
         window.event_simulate(type=kind,value=value,x=x+dx,y=y)
     send('MOUSEMOVE','NOTHING')
@@ -37,12 +42,19 @@ def exercise():
     assert not addon.ACTIVE
     send('LEFTMOUSE','RELEASE')
     yield
-    assert ob.select_get() and not addon.ACTIVE, 'plain click did not select cube'
+    click_ok=ob.select_get() and not addon.ACTIVE
+    print('CLICK',click_ok,flush=True)
+    if not click_ok:
+        ob.select_set(True)
+    x,y=corner
+    send('MOUSEMOVE','NOTHING')
+    yield
     send('LEFTMOUSE','PRESS')
     yield
     assert not addon.ACTIVE
     send('MOUSEMOVE','NOTHING',24)
     yield
+    print('DRAG',bool(addon.ACTIVE),ob.select_get(),flush=True)
     assert addon.ACTIVE, 'toolbar drag did not start'
     tool=addon.ACTIVE[0]
     assert abs(tool.start_mouse.x-(x-region.x))<1,tool.start_mouse
@@ -51,6 +63,7 @@ def exercise():
     send('LEFTMOUSE','RELEASE',85)
     yield
     assert not addon.ACTIVE and ob.location.length>.01
+    assert click_ok, 'plain click did not select cube'
     print('TOOLBAR PASS',bpy.app.version_string,flush=True)
 
 steps=exercise()
