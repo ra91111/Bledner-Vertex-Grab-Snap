@@ -35,6 +35,8 @@ class PointBlocks:
     def __init__(self):
         self.blocks = []
         self.pending = array('d')
+        self.row_batches = []
+        self.row_count = 0
 
     def add(self, screen, world, depth):
         # The sixth column is depth. 2D world coordinates get a zero Z.
@@ -48,8 +50,28 @@ class PointBlocks:
             rows = np.frombuffer(self.pending, dtype=np.float64).reshape(-1,6).copy()
             self.pending = array('d')
             self.add_rows(rows)
+        self.flush_batches()
+
+    def flush_batches(self):
+        if self.row_batches:
+            rows = np.concatenate(self.row_batches, axis=0)
+            self.row_batches = []
+            self.row_count = 0
+            self.store_rows(rows)
 
     def add_rows(self, rows):
+        if not len(rows):
+            return
+        if len(rows) < POINT_CHUNK:
+            self.row_batches.append(rows)
+            self.row_count += len(rows)
+            if self.row_count >= POINT_CHUNK:
+                self.flush_batches()
+            return
+        self.flush_batches()
+        self.store_rows(rows)
+
+    def store_rows(self, rows):
         for start in range(0,len(rows),POINT_CHUNK):
             part = rows[start:start+POINT_CHUNK]
             if not len(part):
@@ -451,8 +473,15 @@ class VGS_OT_grab(Operator):
         combined = proj @ mat
         # Blender's foreach_get transfers mesh data in C rather than calling
         # the Python RNA accessor for every vertex.
-        local = np.empty((n,3),dtype=np.float32)
-        mesh.vertices.foreach_get('co',local.ravel())
+        # Reuse local coordinates for linked small meshes within this drag.
+        # Evaluated mesh identity separates distinct modifier results.
+        cache = getattr(self, 'small_mesh_cache', None)
+        local = cache.get(mesh) if cache is not None and n <= 1024 else None
+        if local is None:
+            local = np.empty((n,3),dtype=np.float32)
+            mesh.vertices.foreach_get('co',local.ravel())
+            if cache is not None and n <= 1024 and len(cache) < 512:
+                cache[mesh] = local
         if (source and n >= 1024) or dense:
             # Reject points outside the pick square before allocating world/screen rows.
             x,y = self.start_mouse
@@ -1249,6 +1278,7 @@ class VGS_OT_grab(Operator):
         self.ray_targets = []
         self.object_target_candidates = []
         self.dense_cache = {}
+        self.small_mesh_cache = {}
         self.excluded = self.bounds_table = self.remaining = self.nearby = None
         self.meshes = []
         self.preview_verts = {}
@@ -1316,6 +1346,7 @@ class VGS_OT_grab(Operator):
         self.image_size = tuple(image.size) if image else None
         self.sources,self.targets = ScreenIndex(2 if self.uv else 3),ScreenIndex(2 if self.uv else 3)
         self.geometry_count = 0
+        self.small_mesh_cache = {}
         self.objects,self.meshes,self.uvs = [],[],[]
         self.axis = None
         self.handler = None
