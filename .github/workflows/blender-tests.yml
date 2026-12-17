@@ -64,6 +64,7 @@ jobs:
           blender -b --factory-startup --python-exit-code 1 -P tests/uv.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/filters.py -- candidate
           blender -b --factory-startup --python-exit-code 1 -P tests/interaction.py -- candidate
+          blender -b --factory-startup --python-exit-code 1 -P tests/review.py -- candidate
       - name: Test toolbar click and drag in a virtual display
         run: |
           VGS_XVFB=1 timeout 90s xvfb-run -a blender --factory-startup --debug-wm -t 2 -noaudio -P tests/toolbar.py -- candidate 2>&1 | tee toolbar.log

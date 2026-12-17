@@ -106,6 +106,24 @@ def exercise():
     yield
     assert not addon.ACTIVE and ob.location.length>.01
     assert click_ok, 'plain click did not select cube'
+    # A missed grab should select the cube by box, using the original press.
+    ob.location=(0,0,0)
+    ob.select_set(False)
+    yield
+    cx,cy=region.x+region.width//2,region.y+region.height//2
+    x,y=cx-145,cy-145
+    send('MOUSEMOVE','NOTHING')
+    yield
+    send('LEFTMOUSE','PRESS')
+    yield
+    x,y=cx+145,cy+145
+    send('MOUSEMOVE','NOTHING')
+    yield
+    assert addon.ACTIVE and addon.ACTIVE[0].box_end is not None
+    send('LEFTMOUSE','RELEASE')
+    yield
+    assert ob.select_get() and not addon.ACTIVE
+    print('BOX SELECT PASS',flush=True)
     print('TOOLBAR PASS',bpy.app.version_string,flush=True)
 
 steps=exercise()

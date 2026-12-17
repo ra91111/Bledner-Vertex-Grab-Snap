@@ -394,17 +394,7 @@ def edit_objects(context):
     return [ob for ob in context.objects_in_mode_unique_data if ob.type == 'MESH']
 
 
-def uv_selection(bm, face, loop, layer, sync, mode):
-    if hasattr(loop, 'uv_select_vert'):
-        if sync and not getattr(bm, 'uv_select_sync_valid', True):
-            return bool(loop.vert.select)
-        if mode == 'FACE':
-            return bool(getattr(face, 'uv_select', False) or loop.uv_select_vert)
-        if mode == 'EDGE':
-            return bool(loop.uv_select_vert or loop.uv_select_edge or loop.link_loop_prev.uv_select_edge)
-        return bool(loop.uv_select_vert)
-    if sync:
-        return bool(loop.vert.select)
+def legacy_uv_selection(loop, layer, mode):
     uv = loop[layer]
     if mode == 'EDGE':
         return bool(uv.select or uv.select_edge or loop.link_loop_prev[layer].select_edge)
@@ -498,12 +488,13 @@ class VGS_OT_grab(Operator):
         # Reuse local coordinates for linked small meshes within this drag.
         # Evaluated mesh identity separates distinct modifier results.
         cache = getattr(self, 'small_mesh_cache', None)
-        local = cache.get(mesh) if cache is not None and n <= 1024 else None
+        key=mesh.as_pointer() if cache is not None and n<=1024 else None
+        local=cache.get(key) if key is not None else None
         if local is None:
             local = np.empty((n,3),dtype=np.float32)
             mesh.vertices.foreach_get('co',local.ravel())
             if cache is not None and n <= 1024 and len(cache) < 512:
-                cache[mesh] = local
+                cache[key] = local
         if (source and n >= 1024) or dense:
             # Reject points outside the pick square before allocating world/screen rows.
             x,y = self.start_mouse
@@ -799,6 +790,8 @@ class VGS_OT_grab(Operator):
         if self.defer_targets:
             self.build_bounds(context)
         dg = None
+        # No evaluated mesh references or pointer lookups across dependency graph updates.
+        self.small_mesh_cache={}
         for bounds,ob in self.query_targets(mouse):
             if dg is None:
                 dg=context.evaluated_depsgraph_get()
@@ -810,6 +803,7 @@ class VGS_OT_grab(Operator):
                 else:
                     self.object_geometry(ob,dg,self.targets,True)
             self.loaded += 1
+        self.small_mesh_cache.clear()
         # Keep projected arrays through the drag. Moving the pointer changes
         # only which blocks are queried, even across a fully zoomed viewport.
         if self.dense_targets:
@@ -1079,7 +1073,7 @@ class VGS_OT_grab(Operator):
                                   (mode=='EDGE' and (loop.uv_select_edge or loop.link_loop_prev.uv_select_edge)) or
                                   (mode=='FACE' and getattr(face,'uv_select',False)))
                     else:
-                        selected=uv_selection(bm,face,loop,layer,sync,mode)
+                        selected=legacy_uv_selection(loop,layer,mode)
                     flags.append(selected)
                     if selected:
                         point=loop[layer].uv.copy()
@@ -1270,12 +1264,15 @@ class VGS_OT_grab(Operator):
             x,y = s
             color = (.25,1.0,.62,1.0) if self.kind!='Free' else (1.0,.72,.15,1.0)
             n = 4 if self.kind=='Midpoint' else 24
-            ring = [Vector((x+math.cos(i*math.tau/n)*9,y+math.sin(i*math.tau/n)*9)) for i in range(n)]
+            scale=bpy.context.preferences.system.ui_scale
+            r=9*scale
+            h=5*scale
+            ring = [Vector((x+math.cos(i*math.tau/n)*r,y+math.sin(i*math.tau/n)*r)) for i in range(n)]
             lines([p for i in range(n) for p in (ring[i],ring[(i+1)%n])],color)
-            lines([(x-5,y),(x+5,y),(x,y-5),(x,y+5)],color)
-            blf.size(0,13)
+            lines([(x-h,y),(x+h,y),(x,y-h),(x,y+h)],color)
+            blf.size(0,round(13*scale))
             blf.color(0,*color)
-            blf.position(0,x+14,y+13,0)
+            blf.position(0,x+14*scale,y+13*scale,0)
             blf.draw(0,self.kind)
         finally:
             gpu.state.blend_set('NONE')
@@ -1313,6 +1310,7 @@ class VGS_OT_grab(Operator):
     def invoke(self, context, event):
         if ACTIVE:
             return {'CANCELLED'}
+        self.box_end=None
         self.pending=False
         if self.release_confirm and event.type=='LEFTMOUSE' and event.value=='PRESS':
             # Defer all mesh access. Some keymaps consume CLICK_DRAG before
@@ -1395,7 +1393,7 @@ class VGS_OT_grab(Operator):
             else:
                 self.prepare_edit(context)
             hit, source_kind = pick_source(self.sources, self.start_mouse, self.pick_radius)
-            if hit is None and not self.uv and context.mode == 'OBJECT' and self.settings.face_grab and self.objects:
+            if hit is None and not self.uv and context.mode == 'OBJECT' and (self.direct or self.settings.face_grab) and self.objects:
                 hit = self.pick_object_face(context)
                 if hit is not None:
                     source_kind = 'Face'
@@ -1450,6 +1448,8 @@ class VGS_OT_grab(Operator):
                     ignored.append('mirror')
             if self.object_mode and self.ts.use_keyframe_insert_auto:
                 ignored.append('auto key')
+            if not self.uv and getattr(self.ts,'snap_elements_individual',set()):
+                ignored.append('individual face snapping')
             if not self.uv and getattr(self.ts,'use_snap_backface_culling',False):
                 ignored.append('backface culling')
             if not self.uv and context.scene.transform_orientation_slots[0].type != 'GLOBAL':
@@ -1466,6 +1466,9 @@ class VGS_OT_grab(Operator):
             return {'CANCELLED'}
 
     def cancel(self, context):
+        if getattr(self,'box_end',None) is not None:
+            self.cleanup()
+            return
         if getattr(self,'pending',False):
             self.pending=False
             return
@@ -1475,7 +1478,34 @@ class VGS_OT_grab(Operator):
         finally:
             self.cleanup()
 
+    def _draw_box(self):
+        if bpy.context.area!=self.area or bpy.context.region!=self.region or self.box_end is None:
+            return
+        x,y=self.press
+        u,v=self.box_end
+        shader=gpu.shader.from_builtin('UNIFORM_COLOR')
+        shader.bind()
+        shader.uniform_float('color',(.75,.9,1.,1.))
+        batch_for_shader(shader,'LINE_STRIP',{'pos':[(x,y,0),(x,v,0),(u,v,0),(u,y,0),(x,y,0)]}).draw(shader)
+
+    def box_select(self,context,event):
+        if event.type in {'ESC','RIGHTMOUSE','WINDOW_DEACTIVATE'} or context.region!=self.region:
+            self.cleanup()
+            return {'CANCELLED'}
+        x,y=self.press
+        u,v=event.mouse_x-self.region.x,event.mouse_y-self.region.y
+        self.box_end=(u,v)
+        if event.type=='LEFTMOUSE' and event.value=='RELEASE':
+            self.cleanup()
+            select=bpy.ops.uv.select_box if self.uv else bpy.ops.view3d.select_box
+            result=select('EXEC_DEFAULT',xmin=min(x,u),xmax=max(x,u),ymin=min(y,v),ymax=max(y,v),mode='SET')
+            return {'FINISHED'} if 'FINISHED' in result else {'CANCELLED'}
+        self.area.tag_redraw()
+        return {'RUNNING_MODAL'}
+
     def modal(self, context, event):
+        if self.box_end is not None:
+            return self.box_select(context,event)
         if self.pending:
             if event.type in {'ESC','RIGHTMOUSE','WINDOW_DEACTIVATE'} or context.region!=self.region:
                 return {'CANCELLED'}
@@ -1495,6 +1525,12 @@ class VGS_OT_grab(Operator):
                 return {'CANCELLED'}
             self.pending=False
             result=self.begin_drag(context,event,self.press)
+            if 'PASS_THROUGH' in result and not self.blocked:
+                # The press was already consumed. Use its original region coordinates.
+                self.space_class=bpy.types.SpaceImageEditor if self.uv else bpy.types.SpaceView3D
+                self.handler=self.space_class.draw_handler_add(self._draw_box,(), 'WINDOW','POST_PIXEL')
+                ACTIVE.append(self)
+                return self.box_select(context,event)
             if 'RUNNING_MODAL' not in result:
                 return {'CANCELLED','PASS_THROUGH'} if 'PASS_THROUGH' in result else result
         try:
@@ -1559,8 +1595,8 @@ class VGS_ToolBase:
     bl_icon = str(Path(__file__).resolve().parent / 'icons' / 'grab_snap_108')
     bl_widget = 'VIEW3D_GGT_xform_gizmo'
     bl_operator = 'vgs.grab'
-    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS'}, {'properties':[('release_confirm',True)]}),
-                 ('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS','ctrl':True}, {'properties':[('release_confirm',True)]}),)
+    # Leave Ctrl+click to the active keymap. Ctrl still inverts snapping mid-drag.
+    bl_keymap = (('vgs.grab', {'type':'LEFTMOUSE','value':'PRESS'}, {'properties':[('release_confirm',True)]}),)
     draw_settings = staticmethod(draw_settings)
 
 

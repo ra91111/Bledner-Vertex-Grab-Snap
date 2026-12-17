@@ -6,16 +6,15 @@
 
 Vertex Grab Snap adds a dedicated **Grab & Snap** toolbar tool for moving selected objects, mesh elements and UV islands from an exact geometry point, rather than only from the object origin or selection pivot. Inspired by point-based snapping workflows in 3D modeling tools.
 
-Click normally to select. Drag past Blender’s drag threshold to grab from the original press point. Timings are session-only. Tool options remain scene-specific.
+Click to select. Drag from a valid source to move it. Drag from empty space to box-select. Press Ctrl **after starting a drag** to invert snapping. Ctrl+click stays available to your keymap.
+
+Tool options and Timings are shared across scenes for the current session. They are not saved in the project.
 
 ## Downloads
 
-**Latest stable version: 1.0.21** — [Download tested build](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49883266722/artifacts/17039532632) (temporary CI artifact; GitHub sign-in required; extract the inner installable ZIP).
+Use `vertex_grab_snap-1.0.22.zip` from Blender Extensions when published, or extract the installable ZIP from the matching [GitHub Actions build](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions). GitHub may require sign-in for temporary build artifacts.
 
-Maintainer-tested and designated stable on December 16, 2026. Includes optimized vertex and edge indexing for large scenes.
-
-- [Release notes](RELEASE_NOTES.md) · [Automated Blender tests](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/actions/runs/49883266722).
-- [Previous published release 1.0.20](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/releases/tag/v1.0.20).
+[Release notes](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/blob/main/RELEASE_NOTES.md) · [Test scripts](https://github.com/ra91111/Bledner-Vertex-Grab-Snap/tree/main/tests)
 
 ## Features
 
@@ -29,7 +28,7 @@ Maintainer-tested and designated stable on December 16, 2026. Includes optimized
 
 ## Compatibility
 
-Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 5.3. Version 1.0.21 passed automated packaging, headless regression and virtual-display toolbar click-and-drag tests in Blender 4.5.0 and 5.3.0. The suite includes dense scenes with 2,060,820 vertices, UV snapping, target filtering, cancellation, overlapping instances and nested selections. Intermediate versions and manual interaction on different hardware are not independently verified. Later versions are not certified.
+Minimum Blender version is **4.5.0**. Automated checks cover Blender 4.5 and 5.3 on Linux. Individual keymaps, intermediate releases and other platforms may behave differently.
 
 ## Installation
 
@@ -47,7 +46,7 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 | Control | Function |
 | --- | --- |
 | Left mouse drag | Grab and move from geometry |
-| Ctrl | Temporarily invert snapping |
+| Ctrl during a drag | Temporarily invert snapping |
 | X / Y / Z | Toggle world-axis constraint (X / Y in UV Editor) |
 | Esc / right mouse | Cancel and restore the original positions |
 | Release / Enter | Confirm |
@@ -56,8 +55,8 @@ Minimum Blender version: **4.5.0**. Development target: Blender 4.5 LTS through 
 ### Tool settings
 
 - **Direct Grab** (off by default) moves the visible selectable mesh under the pointer in Object Mode or one visible UV island in the UV Editor during Edit Mode. The selection stays unchanged. Mesh Edit Mode in the 3D View keeps its usual selection-based behavior. Start on a mesh surface, or on or near a UV island. UV islands follow shared edges with matching UV endpoints. Overlapping islands may be ambiguous. Large islands require an extra connectivity search.
-- **Pick Radius:** The shared default is 64 pixels in the 3D View and UV Editor. Existing saved overrides are preserved. Adjust screen-space grab/snap tolerance. Nearby vertices take priority, then midpoints, edges and object faces.
-- **Face Grab:** Enable or disable Object Mode surface grabbing.
+- **Pick Radius:** The shared default is 64 pixels in the 3D View and UV Editor. The range is 4–128 pixels. Adjust screen-space grab/snap tolerance. Nearby vertices take priority, then midpoints, edges and object faces.
+- **Face Grab:** Enable surface grabbing from selected objects. Direct Grab always allows a surface hit.
 - **Floor Grid:** In perspective, absolute Grid snapping projects the reference onto world Z=0 when no axis constraint is active. Disable this if you want to preserve the view-depth-based target.
 - **UV Edges** and **UV Midpoints** independently add snap destinations in the UV Editor. Both start off. Enable the UV magnet or hold Ctrl to snap. Native UV vertex and grid choices stay unchanged. When several target types are enabled, nearby vertices take priority. For midpoint-only placement, turn off Vertex and UV Edges.
 - In the 3D View, **Only Selectable** filters external object targets. In mesh Edit Mode the native self, other edited objects and non-edited object filters determine which targets are eligible. Selected geometry can still move.
@@ -84,10 +83,10 @@ The extension source lives at the repository root. The repository includes the e
 
 ```bash
 blender --command extension build --source-dir vertex_grab_snap
-blender --command extension validate vertex_grab_snap-1.0.21.zip
+blender --command extension validate vertex_grab_snap-1.0.22.zip
 ```
 
-See `CHANGELOG.md`, `RELEASE_NOTES.md` and `SUBMISSION_CHECKLIST.md` for release history and manual testing steps.
+See the [source repository](https://github.com/ra91111/Bledner-Vertex-Grab-Snap) for release history and manual testing steps.
 
 ## Development builds and latency checks
 
